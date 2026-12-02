@@ -142,7 +142,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
         <Card>
           <CardHeader>
             <CardTitle>Produtos que mais venderam</CardTitle>
-            <CardDescription>Ranking por unidades usando somente dias completos.</CardDescription>
+            <CardDescription>Ranking dos últimos 30 dias até {formatDate(data.sales.coverage.maxCompleteDate)}, usando somente dias completos.</CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
