@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 
 export interface ProductDashboardRow {
@@ -42,7 +43,7 @@ export interface ProductsDashboardData {
   products: ProductDashboardRow[];
 }
 
-export async function loadProductsDashboard(): Promise<ProductsDashboardData | null> {
+export const loadProductsDashboard = cache(async (): Promise<ProductsDashboardData | null> => {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("get_products_dashboard_data");
   if (error) throw new Error(`Não foi possível carregar os produtos: ${error.message}`);
@@ -106,4 +107,4 @@ export async function loadProductsDashboard(): Promise<ProductsDashboardData | n
   };
 
   return dashboard;
-}
+});
