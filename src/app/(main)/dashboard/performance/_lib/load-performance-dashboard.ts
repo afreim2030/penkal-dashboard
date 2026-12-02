@@ -20,6 +20,7 @@ export interface PerformancePeriod {
   conversion: number;
 }
 export interface PerformanceDashboardData {
+  daily: Array<{ date: string; visits: number; sales: number; units: number; grossSales: number }>;
   coverage: { minDate: string | null; maxDate: string | null };
   latestDay: {
     date: string | null;
