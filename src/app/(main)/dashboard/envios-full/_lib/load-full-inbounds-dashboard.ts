@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 
 export interface FullInboundSummary {
@@ -47,10 +48,10 @@ export interface FullInboundsDashboardData {
   topReceived: FullInboundSkuRow[];
 }
 
-export async function loadFullInboundsDashboard(): Promise<FullInboundsDashboardData | null> {
+export const loadFullInboundsDashboard = cache(async (): Promise<FullInboundsDashboardData | null> => {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("get_full_inbounds_dashboard_data");
   if (error) throw new Error(`Não foi possível carregar os envios FULL: ${error.message}`);
   if (!data || typeof data !== "object") return null;
   return data as FullInboundsDashboardData;
-}
+});
