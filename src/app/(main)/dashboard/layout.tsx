@@ -1,3 +1,4 @@
+import "./responsive.css";
 import type { ReactNode } from "react";
 
 import { AppSidebar } from "@/app/(main)/dashboard/_components/sidebar/app-sidebar";
@@ -29,21 +30,21 @@ export default async function Layout({ children }: Readonly<{ children: ReactNod
     >
       <AppSidebar accounts={accounts} activeAccountId={activeAccountId} />
       <SidebarInset className="min-w-0 overflow-x-clip">
-        <header className="sticky top-0 z-40 flex h-12 shrink-0 items-center border-b bg-background/90 backdrop-blur-md">
-          <div className="flex w-full items-center justify-between px-4 lg:px-6">
+        <header className="sticky top-0 z-40 flex min-h-14 shrink-0 items-center border-b bg-background/90 backdrop-blur-md">
+          <div className="flex w-full items-center justify-between gap-2 px-2 sm:px-4 lg:px-6">
             <div className="flex items-center gap-1 lg:gap-2">
               <SidebarTrigger className="-ml-1" />
               <Separator
                 orientation="vertical"
                 className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
               />
-              <span className="hidden font-medium text-sm sm:inline">Visualizando: {activeAccountLabel}</span>
+              <span className="hidden font-medium text-sm lg:inline">Visualizando: {activeAccountLabel}</span>
               <div className="ml-1 flex items-center gap-1">
                 {accountButtons.map((account) => (
                   <form key={account.id} action={switchMarketplaceAccount.bind(null, account.id)}>
                     <button
                       type="submit"
-                      className={`rounded-md border px-2 py-1 font-semibold text-xs ${account.id === activeAccountId ? "border-emerald-500 bg-emerald-600 text-white" : "bg-background hover:bg-accent"}`}
+                      className={`min-h-11 rounded-md border px-2 py-2 font-semibold text-xs ${account.id === activeAccountId ? "border-emerald-500 bg-emerald-600 text-white" : "bg-background hover:bg-accent"}`}
                     >
                       {account.id === activeAccountId ? `✓ ${account.label}` : account.label}
                     </button>
@@ -54,7 +55,7 @@ export default async function Layout({ children }: Readonly<{ children: ReactNod
             <ThemeSwitcher />
           </div>
         </header>
-        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 md:p-6">{children}</div>
+        <div className="penkal-dashboard-content min-h-0 min-w-0 flex-1 p-3 sm:p-4 md:p-6">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );
