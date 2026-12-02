@@ -100,8 +100,20 @@ function Ranking({ title, description, rows }: { title: string; description: str
     </Card>
   );
 }
-export function PerformanceDashboard({ data }: { data: PerformanceDashboardData }) {
-  const latest = data.latestDay;
+export function PerformanceDashboard({ data, start, end }: { data: PerformanceDashboardData; start: string; end: string }) {
+  const days = Math.round((Date.parse(`${end}T12:00:00Z`) - Date.parse(`${start}T12:00:00Z`)) / 86_400_000) + 1;
+  const summarize = (from: string, to: string) => {
+    const rows = data.daily.filter((row) => row.date >= from && row.date <= to);
+    const totals = rows.reduce((sum, row) => ({ visits: sum.visits + row.visits, sales: sum.sales + row.sales, units: sum.units + row.units, grossSales: sum.grossSales + row.grossSales }), { visits: 0, sales: 0, units: 0, grossSales: 0 });
+    return { ...totals, start: from, end: to, conversion: totals.visits > 0 ? totals.sales / totals.visits : 0, daysWithData: new Set(rows.map((row) => row.date)).size };
+  };
+  const previousEnd = new Date(`${start}T12:00:00Z`);
+  previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
+  const previousStart = new Date(previousEnd);
+  previousStart.setUTCDate(previousStart.getUTCDate() - days + 1);
+  const selected = summarize(start, end);
+  const previous = summarize(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+  const latest = selected;
   const [ranking, setRanking] = useState<"visits" | "low-conversion" | "without-sales" | "no-visits">("visits");
   const rankings = {
     visits: { title: "Mais visitas", description: "Anúncios com maior exposição.", rows: data.topVisits },
@@ -114,7 +126,9 @@ export function PerformanceDashboard({ data }: { data: PerformanceDashboardData 
     <div className="flex flex-col gap-5">
       <div>
         <h1 className="text-3xl font-semibold tracking-tight">Performance</h1>
-        <p className="text-muted-foreground text-sm">Visitas, conversão e vendas dos anúncios com dados importados.</p>
+        <p className="text-muted-foreground text-sm">Visitas, conversão e vendas de {date(start)} até {date(end)}.</p>
+        <p className="text-muted-foreground text-sm">{selected.daysWithData} de {days} dias com dados importados. Todos os cartões e a lista abaixo usam este período.</p>
+        {selected.daysWithData < days ? <p role="status" className="text-sm text-destructive">Dados parciais: faltam dias importados. Os totais representam somente os dias disponíveis.</p> : null}
       </div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <Card>
@@ -122,7 +136,7 @@ export function PerformanceDashboard({ data }: { data: PerformanceDashboardData 
             <CardDescription>Visitas</CardDescription>
             <CardTitle className="text-2xl tabular-nums">{integer.format(latest.visits ?? 0)}</CardTitle>
           </CardHeader>
-          <CardContent className="text-muted-foreground text-xs">{date(latest.date)}</CardContent>
+          <CardContent className="text-muted-foreground text-xs">{date(start)} até {date(end)}</CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
@@ -150,16 +164,17 @@ export function PerformanceDashboard({ data }: { data: PerformanceDashboardData 
         </Card>
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
-        <PeriodCard title="Período selecionado" period={data.periods.last7} />
-        <PeriodCard title="Período anterior equivalente" period={data.periods.previous7} />
+        <PeriodCard title="Período selecionado" period={selected.daysWithData > 0 ? selected : null} />
+        <PeriodCard title="Período anterior equivalente" period={previous.daysWithData > 0 ? previous : null} />
       </div>
+      {previous.daysWithData < days ? <p className="text-muted-foreground text-sm">Comparação anterior parcial: {previous.daysWithData} de {days} dias importados.</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button variant={ranking === "visits" ? "default" : "outline"} onClick={() => setRanking("visits")}>Mais visitas</Button>
         <Button variant={ranking === "low-conversion" ? "default" : "outline"} onClick={() => setRanking("low-conversion")}>Muitas visitas e baixa conversão</Button>
         <Button variant={ranking === "without-sales" ? "default" : "outline"} onClick={() => setRanking("without-sales")}>Visitas sem venda</Button>
         <Button variant={ranking === "no-visits" ? "default" : "outline"} onClick={() => setRanking("no-visits")}>Anúncios sem visitas</Button>
       </div>
-      <Ranking title={selectedRanking.title} description={selectedRanking.description} rows={selectedRanking.rows} />
+      <Ranking key={ranking} title={selectedRanking.title} description={selectedRanking.description} rows={selectedRanking.rows} />
     </div>
   );
 }
