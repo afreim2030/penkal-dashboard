@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useTransition } from "react";
 
-import { AlertTriangle, CircleAlert, Info } from "lucide-react";
+import { AlertTriangle, CircleAlert, Info, RefreshCw } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -63,7 +64,11 @@ function belongsToTab(alert: OperationalAlert, tab: AlertTab) {
   return alert.category === "Vendas" && !isSystemAlert(alert);
 }
 
-export function AlertsDashboard({ data }: { data: AlertsDashboardData }) {
+export function AlertsDashboard({ data, checkedAt }: { data: AlertsDashboardData; checkedAt: string }) {
+  const router = useRouter();
+  const [isRefreshing, startRefresh] = useTransition();
+  const [requestedAt, setRequestedAt] = useState<string | null>(null);
+  const refreshCompleted = requestedAt !== null && checkedAt !== requestedAt && !isRefreshing;
   const [activeTab, setActiveTab] = useState<AlertTab>("all");
   const visibleAlerts = useMemo(
     () => data.alerts.filter((alert) => belongsToTab(alert, activeTab)),
@@ -73,12 +78,37 @@ export function AlertsDashboard({ data }: { data: AlertsDashboardData }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-1">
         <h1 className="text-3xl font-semibold tracking-tight">Alertas</h1>
         <p className="text-muted-foreground text-sm">
           Pendências organizadas por área para agir mais rápido.
         </p>
+          <p className="text-muted-foreground text-xs">
+            Conferido em {new Date(checkedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}.
+            {" "}A varredura usa os dados já importados da conta selecionada.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isRefreshing}
+          onClick={() => {
+            setRequestedAt(checkedAt);
+            startRefresh(() => router.refresh());
+          }}
+        >
+          <RefreshCw data-icon="inline-start" className={isRefreshing ? "animate-spin" : undefined} />
+          {isRefreshing ? "Verificando alertas…" : "Atualizar alertas"}
+        </Button>
       </div>
+      <p role="status" aria-live="polite" className="text-muted-foreground text-sm">
+        {isRefreshing
+          ? "Consultando os dados e recalculando as pendências…"
+          : refreshCompleted
+            ? `Varredura concluída: ${data.summary.total} alertas — ${data.summary.critical} críticos, ${data.summary.warning} de atenção e ${data.summary.info} informativos.`
+            : null}
+      </p>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card><CardHeader className="pb-2"><CardDescription>Total</CardDescription><CardTitle className="text-2xl tabular-nums">{data.summary.total}</CardTitle></CardHeader></Card>
