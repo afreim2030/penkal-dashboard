@@ -8,7 +8,7 @@ import { loadAlertsDashboard } from "./_lib/load-alerts-dashboard";
 export default async function Page() {
   try {
     const data = await loadAlertsDashboard();
-    return <AlertsDashboard data={data} />;
+    return <AlertsDashboard data={data} checkedAt={new Date().toISOString()} />;
   } catch (error) {
     return (
       <Alert variant="destructive">
