@@ -20,6 +20,9 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
     supabase.from("imports").select("id").eq("import_type", "ad_metrics").in("status", ["completed", "completed_with_errors"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.rpc("get_listings_with_visits_without_ads"),
   ]);
+  for (const result of [conflictsResult, campaignsResult, listingsResult, latestListingsImportResult, latestAdsImportResult]) {
+    if (result.error) throw new Error(`Não foi possível concluir a varredura de alertas: ${result.error.message}`);
+  }
   const alerts: OperationalAlert[] = [];
   for (const conflict of conflictsResult.data ?? []) alerts.push({ id: `sales-conflict-${conflict.id}`, severity: "critical", category: "Vendas", title: "Conflito de importação de venda", description: [conflict.sale_number ? `Venda ${conflict.sale_number}` : null, conflict.sku_raw ? `SKU ${conflict.sku_raw}` : null, conflict.conflict_type].filter(Boolean).join(" · "), href: "/importar-dados" });
   const lowStock = (products?.products ?? []).filter((product) => product.fullStock > 0 && product.stockDays !== null && product.stockDays <= 14).sort((left, right) => (left.stockDays ?? 99) - (right.stockDays ?? 99)).slice(0, 20);
@@ -134,7 +137,8 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
     const { error } = await supabase.from("operational_tasks").upsert(alerts.map((alert) => ({ alert_key: alert.id, created_by: authData.user.id, title: alert.title, description: alert.description, category: alert.category, priority: alert.severity === "critical" ? "critical" : alert.severity === "warning" ? "high" : "medium", status: "pending" })), { onConflict: "alert_key", ignoreDuplicates: true });
     if (error) throw new Error(`Não foi possível sincronizar os alertas com as tarefas: ${error.message}`);
   }
-  const { data: resolved } = await supabase.from("alert_resolutions").select("alert_key, resolved_at").order("resolved_at", { ascending: false });
+  const { data: resolved, error: resolvedError } = await supabase.from("alert_resolutions").select("alert_key, resolved_at").order("resolved_at", { ascending: false });
+  if (resolvedError) throw new Error(`Não foi possível conferir os alertas resolvidos: ${resolvedError.message}`);
   const resolvedItems = (resolved ?? []).map((row) => ({ alertKey: row.alert_key, resolvedAt: row.resolved_at }));
   // Para anúncios sem promoção, uma resolução vale somente até a próxima importação.
   // Se a planilha nova continuar indicando ausência de promoção, o aviso volta automaticamente.
