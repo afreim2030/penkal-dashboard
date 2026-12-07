@@ -55,6 +55,11 @@ export async function loadAdsDashboard(start?: string, end?: string): Promise<Ad
   }
   return {
     ...dashboard,
-    listings: dashboard.listings.map((row) => ({ ...row, status: row.mlb ? statuses.get(row.mlb) ?? null : null })),
+    listings: dashboard.listings
+      .map((row) => ({ ...row, status: row.mlb ? statuses.get(row.mlb) ?? null : null }))
+      .filter((row) => {
+        const status = row.status?.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+        return status !== "excluido" && status !== "deleted" && status !== "closed";
+      }),
   };
 }
