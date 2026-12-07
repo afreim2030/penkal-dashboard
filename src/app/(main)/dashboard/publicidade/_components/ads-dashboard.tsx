@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { ArrowDownUp, Info } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
@@ -44,7 +45,7 @@ function ListingDiagnosis({ row }: { row: AdsRankRow }) {
 }
 
 type CampaignSort = "campaignName" | "investment" | "revenue" | "clicks" | "sales" | "acos" | "roas";
-type ListingSort = "mlb" | "title" | "impressions" | "clicks" | "investment" | "revenue" | "sales" | "acos";
+type ListingSort = "mlb" | "title" | "status" | "impressions" | "clicks" | "investment" | "revenue" | "sales" | "acos";
 
 function SortHeader<T extends string>({
   label,
@@ -266,6 +267,7 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
                 {onlyWithoutSales
                   ? `${integer.format(listingsWithoutSales.length)} anúncios sem vendas · gasto total ${currency.format(investmentWithoutSales)}`
                   : "Consolidado pelo MLB dentro do mesmo período de publicidade."}
+                {" "}Status do anúncio conforme o cadastro mais recente importado.
               </CardDescription>
             </div>
             <button
@@ -283,6 +285,7 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
               <TableRow>
                 <SortHeader label="MLB" value="mlb" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
                 <SortHeader label="Produto" value="title" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
+                <SortHeader label="Status" value="status" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
                 <SortHeader label="Impressões" value="impressions" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
                 <SortHeader label="Cliques" value="clicks" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
                 <SortHeader label="Investimento" value="investment" active={listingSort} direction={listingDirection} onChange={changeListingSort} />
@@ -294,12 +297,17 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
             </TableHeader>
             <TableBody>
               {listings.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="py-8 text-center text-muted-foreground">Nenhum anúncio com gasto e sem vendas neste período.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="py-8 text-center text-muted-foreground">Nenhum anúncio com gasto e sem vendas neste período.</TableCell></TableRow>
               ) : listings.map((row, index) => (
                 <TableRow key={`${row.mlb ?? "sem-mlb"}-${index}`}>
                   <TableCell className="font-medium">{row.mlb ?? "—"}</TableCell>
                   <TableCell className="max-w-[480px] truncate" title={row.title}>
                     {row.title ?? "Anúncio não vinculado"}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Badge variant={row.status === "Ativo" ? "default" : "outline"}>
+                      {row.status?.trim() || "Não informado"}
+                    </Badge>
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{integer.format(row.impressions)}</TableCell>
                   <TableCell className="text-right tabular-nums">{integer.format(row.clicks)}</TableCell>
