@@ -34,6 +34,8 @@ alter table public.mercado_livre_notification_inbox enable row level security;
 
 revoke all on table public.mercado_livre_connections from public, anon, authenticated;
 revoke all on table public.mercado_livre_notification_inbox from public, anon, authenticated;
+-- Only the columns needed to verify account ownership and expected seller.
+grant select (id, owner_user_id, mercado_livre_nickname) on table public.marketplace_accounts to service_role;
 grant select, insert, update, delete on table public.mercado_livre_connections to service_role;
 grant select, insert, update, delete on table public.mercado_livre_notification_inbox to service_role;
 
