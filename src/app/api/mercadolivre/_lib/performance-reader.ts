@@ -82,11 +82,13 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
  }
  const meta=new Map<string,R>();
  let raw:unknown[];
- try{raw=list(await reader.performanceGet("/items",{ids:ids.join(","),attributes:"id,seller_id,title,status,seller_custom_field,attributes,variations"}));}
+ try{raw=list(await reader.performanceGet("/items/bulk",{ids:ids.join(","),attributes:"body.id,body.seller_id,body.title,body.status,body.seller_custom_field,body.attributes,body.variations"}));}
  catch(e){if(e instanceof SyncError)throw new SyncError("Metadados dos anúncios: "+e.message);throw e;}
  for(const v of raw){
-  const result=obj(v);const body=obj(result.body);
-  if(result.code!==200&&result.status_code!==200)throw new SyncError("Não foi possível consultar todos os anúncios do lote.");
+  const result=obj(v);
+  const code=result.status_code??result.code;
+  if(code!==200)throw new SyncError("Metadados: anúncio não retornado com sucesso no lote (HTTP "+(typeof code==="number"?code:"desconhecido")+").");
+  const body=obj(result.body);
   const key=mlb(body.id);
   if(!ids.includes(key)||meta.has(key)||String(body.seller_id)!==seller)throw new SyncError("Catálogo retornou anúncio de outra conta ou duplicado.");
   meta.set(key,body);

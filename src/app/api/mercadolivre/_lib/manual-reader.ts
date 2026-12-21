@@ -318,7 +318,7 @@ export class ManualReader {
     return rows;
   }
   async performanceGet(path:string,params:Record<string,string>={}) {
-    if(path!=="/items/visits"&&path!=="/items"&&!/^\/item\/MLB\d+\/performance$/.test(path)) throw new SyncError("Recurso de performance inválido.");
+    if(path!=="/items/visits"&&path!=="/items/bulk"&&!/^\/item\/MLB\d+\/performance$/.test(path)) throw new SyncError("Recurso de performance inválido.");
     return this.request(path,params);
   }
   async collect(category:Category, day?:string) {
