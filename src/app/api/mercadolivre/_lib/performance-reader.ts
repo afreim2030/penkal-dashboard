@@ -118,7 +118,13 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
   const sku=str(m.seller_custom_field)??str(skuAttr?.value_name)??sale.sku;
   let quality:unknown=null,quality_status="available";
   try{quality=qualityData(await reader.performanceGet("/item/"+sale.mlb+"/performance"),sale.mlb);}
-  catch(e){if(e instanceof QualityUnavailable||(e instanceof SyncError&&e.message.includes("HTTP 404")))quality_status="unavailable";else if(e instanceof SyncError)throw new SyncError("Qualidade ("+sale.mlb+"): "+e.message);else throw e;}
+  catch(e){
+   // Listing-specific rejections only affect optional quality for this MLB.
+   // Auth, rate limits and service/connection failures still stop the sync.
+   if(e instanceof QualityUnavailable||(e instanceof SyncError&&/^Mercado Livre retornou HTTP (400|404|410|422)\./.test(e.message)))quality_status="unavailable";
+   else if(e instanceof SyncError)throw new SyncError("Qualidade ("+sale.mlb+"): "+e.message);
+   else throw e;
+  }
   const v=visits.get(sale.mlb)!;
   out.push({mlb:sale.mlb,sku,title:str(m.title)??sale.title,listing_status:str(m.status),visits:v,sales_count:sale.sales_count,units_sold:sale.units_sold,gross_sales:sale.gross_sales,conversion:v?Math.round(sale.sales_count/v*1000000)/10000:null,quality,quality_status});
  }
