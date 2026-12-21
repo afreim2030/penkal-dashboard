@@ -1,0 +1,227 @@
+// Server only. Every Mercado Livre business request here is a GET initiated
+// by an authenticated manual sync. The only POST is an OAuth token renewal.
+import { decrypt, encrypt, getAdminClient, getOAuthConfig } from "./integration";
+
+export const CATEGORIES = ["vendas", "produtos", "publicidade", "full"] as const;
+export type Category = (typeof CATEGORIES)[number];
+export function isCategory(value: unknown): value is Category {
+  return typeof value === "string" && CATEGORIES.some((cat) => cat === value);
+}
+type RecordData = Record<string, unknown>;
+export type Connection = { account_id: string; seller_id: string; token_ciphertext: string; expires_at: string };
+const API = "https://api.mercadolibre.com";
+const MAX_CALLS = 180;
+const MAX_RECORDS = 3000;
+const BUDGET_MS = 90_000;
+const MAX_BODY = 3_000_000;
+
+export class SyncError extends Error {}
+function obj(value: unknown): RecordData {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyncError("Resposta inesperada da API. Dados anteriores preservados.");
+  return value as RecordData;
+}
+function array(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new SyncError("A API não retornou a lista esperada.");
+  return value;
+}
+function id(value: unknown): string {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  if (typeof value === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(value)) return value;
+  throw new SyncError("A API retornou um identificador inválido.");
+}
+function fields(value: unknown, keys: string[]): RecordData {
+  const x = obj(value);
+  return Object.fromEntries(keys.filter((k) => Object.hasOwn(x, k)).map((k) => [k,x[k]]));
+}
+function bounded(rows: unknown[]) {
+  if (rows.length > MAX_RECORDS) throw new SyncError("Limite de 3.000 registros nesta execução. Nenhum resultado incompleto foi salvo.");
+}
+function saoPauloDay(day: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(day);
+  const part = (key: string) => parts.find((p) => p.type === key)?.value ?? "";
+  return part("year")+"-"+part("month")+"-"+part("day");
+}
+export function range() {
+  const end = new Date();
+  const start = new Date(end.getTime()-6*86400000);
+  return {from:saoPauloDay(start),to:saoPauloDay(end)};
+}
+
+export class ManualReader {
+  calls = 0;
+  private deadline = Date.now()+BUDGET_MS;
+  private token = "";
+  constructor(private connection: Connection) {}
+  private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams): Promise<unknown> {
+    if (this.calls >= MAX_CALLS || Date.now() >= this.deadline) {
+      throw new SyncError("Limite de tempo ou consultas atingido. Os dados anteriores foram preservados.");
+    }
+    this.calls++;
+    const url = new URL(path, API);
+    if (url.origin !== API) throw new SyncError("Recurso inválido.");
+    url.search = new URLSearchParams(params).toString();
+    const headers: Record<string,string> = {Accept:"application/json"};
+    if (form) headers["Content-Type"]="application/x-www-form-urlencoded";
+    else headers.Authorization="Bearer "+this.token;
+    if (version) headers["api-version"]=version;
+    let response: Response;
+    try {
+      response = await fetch(url, {method:form?"POST":"GET",headers,body:form,cache:"no-store",redirect:"error",
+        signal:AbortSignal.timeout(Math.max(1,Math.min(12000,this.deadline-Date.now())))});
+    } catch { throw new SyncError("Mercado Livre demorou a responder ou a conexão falhou."); }
+    if (response.status === 429) throw new SyncError("Limite de consultas do Mercado Livre (429). Aguarde antes de tentar novamente.");
+    if (response.status === 401) throw new SyncError("Acesso expirado ou revogado (401). Autorize a conta novamente.");
+    if (response.status === 403) throw new SyncError("Permissão insuficiente (403). Confira as permissões de leitura no aplicativo.");
+    if (!response.ok || response.status === 206) throw new SyncError("Mercado Livre retornou HTTP "+response.status+". Confira a disponibilidade do recurso.");
+    // Bound response size as well as time and number of requests.
+    let size = 0;
+    const chunks: Uint8Array[] = [];
+    const reader = response.body?.getReader();
+    if (!reader) throw new SyncError("A API retornou uma resposta vazia.");
+    try {
+      while (true) {
+        const {done,value}=await reader.read();
+        if (done) break;
+        size+=value.length;
+        if(size>MAX_BODY) { await reader.cancel(); throw new SyncError("Resposta maior do que o limite de segurança."); }
+        chunks.push(value);
+      }
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch (e) {
+      if (e instanceof SyncError) throw e;
+      throw new SyncError("Não foi possível ler a resposta do Mercado Livre.");
+    }
+  }
+  async authorize() {
+    const config = getOAuthConfig();
+    const admin = getAdminClient();
+    if(!config || !admin) throw new SyncError("Credenciais da integração não configuradas.");
+    const purpose = "meli-tokens:"+this.connection.account_id+":"+this.connection.seller_id;
+    let decoded: RecordData;
+    try { decoded = obj(decrypt(this.connection.token_ciphertext,config.encryptionKey,purpose)); }
+    catch { throw new SyncError("Não foi possível ler a autorização. Conecte a conta novamente."); }
+    if(typeof decoded.accessToken!=="string" || typeof decoded.refreshToken!=="string") {
+      throw new SyncError("Autorização inválida. Conecte a conta novamente.");
+    }
+    if(Date.parse(this.connection.expires_at)>Date.now()+60000) {
+      this.token=decoded.accessToken; return;
+    }
+    const t = obj(await this.request("/oauth/token",{},undefined,new URLSearchParams({
+      grant_type:"refresh_token",client_id:config.appId,client_secret:config.secret,refresh_token:decoded.refreshToken
+    })));
+    if(String(t.user_id)!==this.connection.seller_id || typeof t.access_token!=="string" ||
+       typeof t.refresh_token!=="string" || typeof t.expires_in!=="number" || !Number.isFinite(t.expires_in) || t.expires_in<=0) {
+      throw new SyncError("Não foi possível renovar a autorização. Conecte a conta novamente.");
+    }
+    const ciphertext = encrypt({accessToken:t.access_token,refreshToken:t.refresh_token,scope:typeof t.scope==="string"?t.scope:decoded.scope??null},config.encryptionKey,purpose);
+    const {data,error}=await admin.from("mercado_livre_connections").update({
+      token_ciphertext:ciphertext,expires_at:new Date(Date.now()+t.expires_in*1000).toISOString(),updated_at:new Date().toISOString()
+    }).eq("account_id",this.connection.account_id).eq("seller_id",this.connection.seller_id).eq("token_ciphertext",this.connection.token_ciphertext).select("account_id").maybeSingle();
+    if(error || !data) throw new SyncError("A autorização foi alterada durante a execução. Conecte novamente se necessário.");
+    this.token=t.access_token;
+  }
+  private async page(path:string, params:Record<string,string>, key="results",version?:string):Promise<unknown[]> {
+    let offset=0;
+    const rows:unknown[]=[];
+    for(;;) {
+      const p=obj(await this.request(path,{...params,limit:"50",offset:String(offset)},version));
+      if(Array.isArray(p.warnings)&&p.warnings.length) throw new SyncError("O Mercado Livre informou dados parciais. Resultado anterior preservado.");
+      const list=array(p[key]??(key==="results"?p.products:undefined));
+      const paging=obj(p.paging);
+      const total=paging.total;
+      if(typeof total!=="number" || !Number.isSafeInteger(total) || total<0) throw new SyncError("Paginação inválida da API.");
+      if(total>MAX_RECORDS) throw new SyncError("A consulta excede 3.000 registros. Nenhum resultado incompleto foi salvo.");
+      rows.push(...list); bounded(rows);
+      if(offset+list.length>=total) return rows;
+      if(!list.length) throw new SyncError("Paginação incompleta. Dados anteriores preservados.");
+      offset+=list.length;
+    }
+  }
+  private async products() {
+    const ids=new Set<string>();
+    let cursor:string|undefined;
+    let expected:number|undefined;
+    for(;;) {
+      const payload=await this.request("/users/"+this.connection.seller_id+"/items/search",{search_type:"scan",limit:"100",...(cursor?{scroll_id:cursor}:{})});
+      if(payload===null && cursor) break;
+      const p=obj(payload);
+      const pageTotal=obj(p.paging).total;
+      if(typeof pageTotal==="number"&&Number.isSafeInteger(pageTotal)&&pageTotal>=0) {
+        if(pageTotal>MAX_RECORDS) throw new SyncError("Catálogo acima do limite de 3.000 anúncios nesta versão.");
+        expected??=pageTotal;
+      }
+      const results=p.results===null&&cursor?[]:array(p.results);
+      if(!results.length) break;
+      const before=ids.size;
+      for(const value of results) ids.add(id(value));
+      if(ids.size===before) throw new SyncError("Paginação repetida no catálogo; resultado não salvo.");
+      if(ids.size>MAX_RECORDS) throw new SyncError("Catálogo acima do limite de 3.000 anúncios nesta versão.");
+      cursor=typeof p.scroll_id==="string"?p.scroll_id:undefined;
+      if(!cursor) {
+        const total=obj(p.paging).total;
+        if(typeof total!=="number" || ids.size<total) throw new SyncError("Paginação incompleta no catálogo.");
+        break;
+      }
+    }
+    if(expected!==undefined&&ids.size!==expected) throw new SyncError("O catálogo mudou ou a paginação não retornou todos os anúncios. Dados anteriores preservados.");
+    const list=[...ids], rows:RecordData[]=[];
+    // Groups of 20: one batch request at a time to avoid bursts.
+    const keys=["id","seller_id","title","status","price","currency_id","available_quantity","sold_quantity","seller_custom_field","inventory_id","user_product_id","last_updated","shipping","attributes","variations"];
+    for(let i=0;i<list.length;i+=20) {
+      const batch=list.slice(i,i+20);
+      const raw=array(await this.request("/items/bulk",{ids:batch.join(","),attributes:keys.map(k=>"body."+k).join(",")}));
+      const seen=new Set<string>();
+      for(const x of raw) {
+        const item=obj(x);
+        if((item.status_code??item.code)!==200) throw new SyncError("Não foi possível consultar todos os anúncios do catálogo.");
+        const b=obj(item.body), itemId=id(b.id);
+        if(!batch.includes(itemId) || String(b.seller_id)!==this.connection.seller_id || seen.has(itemId)) throw new SyncError("Resposta de catálogo incompatível com a conta.");
+        seen.add(itemId);
+        const entry=fields(b,keys.filter(k=>!["attributes","shipping","variations"].includes(k)));
+        entry.shipping=b.shipping?fields(b.shipping,["logistic_type","mode","free_shipping"]):null;
+        entry.sku_attributes=Array.isArray(b.attributes)?b.attributes.map(obj).filter(a=>a.id==="SELLER_SKU").map(a=>fields(a,["id","value_name"])):[];
+        entry.variations=Array.isArray(b.variations)?b.variations.map(v=>fields(v,["id","available_quantity","sold_quantity","seller_custom_field","inventory_id"])):[];
+        rows.push(entry);
+      }
+      if(seen.size!==batch.length) throw new SyncError("Resposta de catálogo incompleta.");
+    }
+    return rows;
+  }
+  async collect(category:Category) {
+    const period=range();
+    const seller=id(this.connection.seller_id);
+    let rows:unknown[];
+    if(category==="produtos") rows=await this.products();
+    else if(category==="vendas") {
+      const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_created.from":period.from+"T00:00:00.000-03:00","order.date_created.to":period.to+"T23:59:59.999-03:00"});
+      // Exclude buyer, address, contact and payment details. Only sales facts are retained.
+      rows=out.map(v=>{
+        const order=obj(v);
+        return {...fields(order,["id","status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
+          order_items:array(order.order_items).map(v=>{
+            const line=obj(v);
+            return {...fields(line,["quantity","unit_price","sale_fee","currency_id"]),item:fields(line.item,["id","title","seller_custom_field","seller_sku","variation_id"])};
+          })};
+      });
+    } else if(category==="publicidade") {
+      const list=array(obj(await this.request("/advertising/advertisers",{product_id:"PADS"},"1")).advertisers);
+      rows=[];
+      for(const a of list) {
+        const advertiser=obj(a);
+        if(advertiser.site_id!=="MLB") continue;
+        const advertiserId=id(advertiser.advertiser_id);
+        const campaigns=await this.page("/advertising/MLB/advertisers/"+advertiserId+"/product_ads/campaigns/search",{
+          date_from:period.from,date_to:period.to,metrics:"clicks,prints,cost,cpc,ctr,acos,roas,units_quantity,total_amount"
+        },"results","2");
+        for(const c of campaigns) rows.push({advertiser_id:advertiserId,...fields(c,["id","name","status","channel","daily_budget","budget","currency_id","acos_target","metrics"])});
+        bounded(rows);
+      }
+    } else {
+      const list=await this.page("/marketplace/fbm/sellers/"+seller+"/user-products/replenishment",{country:"BR"});
+      rows=list.filter(v=>array(obj(obj(v).product).tags).includes("is_fulfillment")).map(v=>fields(v,["identifiers","product","stock","sales","recommendation"]));
+    }
+    bounded(rows);
+    if(JSON.stringify(rows).length>2_500_000) throw new SyncError("Resultado excede o limite de armazenamento por execução.");
+    return {rows,from:category==="vendas"||category==="publicidade"?period.from:null,to:category==="vendas"||category==="publicidade"?period.to:null};
+  }
+}

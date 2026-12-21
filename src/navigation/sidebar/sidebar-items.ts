@@ -69,6 +69,12 @@ export const sidebarItems: NavGroup[] = [
         icon: LayoutDashboard,
       },
       {
+        id: "ml-integration",
+        title: "Integração Mercado Livre",
+        url: "/dashboard/integracao-mercadolivre",
+        icon: Link2,
+      },
+      {
         id: "performance",
         title: "Performance",
         url: "/dashboard/performance",

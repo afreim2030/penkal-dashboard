@@ -31,7 +31,7 @@ function getEncryptionKey() {
   return key.length === 32 ? key : null;
 }
 
-function getOAuthConfig() {
+export function getOAuthConfig() {
   const appId = process.env.MERCADO_LIVRE_APP_ID;
   const secret = process.env.MERCADO_LIVRE_CLIENT_SECRET;
   const encryptionKey = getEncryptionKey();
@@ -49,7 +49,7 @@ export function getAdminClient() {
   });
 }
 
-function encrypt(data: unknown, key: Buffer, purpose: string) {
+export function encrypt(data: unknown, key: Buffer, purpose: string) {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(Buffer.from(purpose));
@@ -57,7 +57,7 @@ function encrypt(data: unknown, key: Buffer, purpose: string) {
   return [iv, cipher.getAuthTag(), encrypted].map((part) => part.toString("base64url")).join(".");
 }
 
-function decrypt(value: string, key: Buffer, purpose: string): unknown {
+export function decrypt(value: string, key: Buffer, purpose: string): unknown {
   const [iv, tag, encrypted, extra] = value.split(".");
   if (!iv || !tag || !encrypted || extra) throw new Error("Invalid encrypted value");
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
@@ -99,7 +99,7 @@ function normalizedName(value: string) {
     .replace(/[^a-z0-9]/g, "");
 }
 
-function belongsToSlot(name: string, slot: AccountSlot) {
+export function belongsToSlot(name: string, slot: AccountSlot) {
   const normalized = normalizedName(name);
   return slot === "penkal"
     ? normalized === "penkal" || normalized === "conta1penkal"
@@ -296,7 +296,7 @@ export async function finishOAuth(request: NextRequest, slot: AccountSlot) {
         json({ error: "Não foi possível vincular esta conta. Verifique o vínculo existente." }, 409),
       );
     }
-    return clearOAuthCookie(redirect(new URL("/dashboard/default?mercadolivre=conectado", ORIGIN)));
+    return clearOAuthCookie(redirect(new URL("/dashboard/integracao-mercadolivre?mercadolivre=conectado", ORIGIN)));
   } catch {
     // Never return upstream bodies, credentials, tokens or authorization codes.
     return clearOAuthCookie(
