@@ -53,7 +53,7 @@ export function parseVisits(raw:unknown,ids:string[],from:string,to:string){
 function qualityData(raw:unknown,key:string){
  const q=obj(raw);
  if(q.entity_id!==key||typeof q.score!=="number"||!Number.isFinite(q.score)||!Array.isArray(q.buckets))throw new SyncError("Qualidade retornou resposta incompleta para "+key);
- const keys=new Set(["key","id","name","title","description","wording","status","score","level","level_wording","calculated_at","state","type","value","label","completed","applicable","objectives","actions","buckets","variables","tooltip","message","weight","progress","action_type","action_name","action_description","objective","recommendations","completed_actions","pending_actions"]);
+ const keys=new Set(["key","id","name","title","description","wording","status","score","level","level_wording","calculated_at","state","type","value","label","completed","applicable","objectives","actions","buckets","variables","rules","wordings","mode","tooltip","message","weight","progress","action_type","action_name","action_description","objective","recommendations","completed_actions","pending_actions"]);
  const clean=(v:unknown,depth=0):unknown=>{
   if(depth>9)return null;
   if(typeof v==="string")return v.slice(0,500);

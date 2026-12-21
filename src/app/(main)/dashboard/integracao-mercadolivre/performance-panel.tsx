@@ -23,7 +23,7 @@ function recommendations(v:unknown):string[]{
   const name=[r.title,r.name,r.wording,r.description,r.message,r.label].find(y=>typeof y==="string"&&y.trim());
   const detail=[r.status,r.state].find(y=>typeof y==="string");
   if(typeof name==="string")out.add(name+(typeof detail==="string"?" — "+detail:""));
-  for(const k of ["buckets","objectives","actions","recommendations","pending_actions","completed_actions"])walk(r[k],level+1);
+  for(const k of ["buckets","objectives","actions","recommendations","pending_actions","completed_actions","variables","rules","wordings"])walk(r[k],level+1);
  };
  walk(v);return [...out];
 }
