@@ -165,7 +165,8 @@ export async function startOAuth(request: NextRequest) {
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
-    scope: "read offline_access",
+    // Omitting scope requests the permissions already approved in DevCenter.
+    // Business API calls remain read-only and manually triggered.
   }).toString();
   const response = redirect(authorizationUrl);
   response.cookies.set(COOKIE, encrypt(oauthState, config.encryptionKey, "oauth-state"), {
