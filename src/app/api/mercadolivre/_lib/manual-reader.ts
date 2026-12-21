@@ -52,10 +52,59 @@ function closedDate(value: string | undefined) {
   return value;
 }
 
+
+const ERROR_CODES = new Set([
+  "PA_UNAUTHORIZED_RESULT_FROM_POLICIES","FORBIDDEN","INVALID_SCOPE","INVALID_SCOPES","INVALID_TOKEN",
+  "UNAUTHORIZED_CLIENT","UNAUTHORIZED_APPLICATION","UNAUTHORIZED","ACCESS_DENIED","NOT_AUTHORIZED",
+  "POLICY_DENIED","INVALID_GRANT","INVALID_OPERATOR_USER_ID","IP_NOT_ALLOWED","BLOCKED_BY_POLICY"
+]);
+function resourceName(path:string) {
+  if(path==="/orders/search") return "Vendas";
+  if(path==="/advertising/advertisers") return "Publicidade: anunciantes";
+  if(path.startsWith("/advertising/")) return "Publicidade: campanhas";
+  if(path.includes("/items/search")||path==="/items/bulk") return "Produtos";
+  if(path.includes("/replenishment")) return "Estoque Full";
+  if(path==="/oauth/token") return "Renovação do token";
+  return "Recurso solicitado";
+}
+function knownScope(value:unknown) {
+  if(typeof value!=="string") return "não informados";
+  const scopes=value.toLowerCase().split(/\s+/);
+  const names=["read","offline_access","write"].filter(scope=>scopes.includes(scope));
+  return names.length?names.join(", "):"outros/não informados";
+}
+async function forbiddenCode(response:Response) {
+  // Same response only; no extra API calls or raw error messages in logs/storage.
+  const stream=response.body?.getReader();
+  if(!stream)return null;
+  const chunks:Uint8Array[]=[];
+  let size=0;
+  try {
+    while(true) {
+      const {done,value}=await stream.read();
+      if(done)break;
+      size+=value.length;
+      if(size>8192){await stream.cancel();return null;}
+      chunks.push(value);
+    }
+    const payload:unknown=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if(!payload||typeof payload!=="object"||Array.isArray(payload))return null;
+    const info=payload as Record<string,unknown>;
+    for(const key of ["code","error"]) {
+      const raw=info[key];
+      if(typeof raw!=="string"||raw.length>80)continue;
+      const normalized=raw.toUpperCase().replace(/ /g,"_");
+      if(ERROR_CODES.has(normalized))return normalized;
+    }
+  }catch{return null;}
+  return null;
+}
+
 export class ManualReader {
   calls = 0;
   private deadline = Date.now()+BUDGET_MS;
   private token = "";
+  private scopeSummary = "não informados";
   private advertisers: unknown[] | null = null;
   constructor(private connection: Connection) {}
   private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams): Promise<unknown> {
@@ -77,7 +126,10 @@ export class ManualReader {
     } catch { throw new SyncError("Mercado Livre demorou a responder ou a conexão falhou."); }
     if (response.status === 429) throw new SyncError("Limite de consultas do Mercado Livre (429). Aguarde antes de tentar novamente.");
     if (response.status === 401) throw new SyncError("Acesso expirado ou revogado (401). Autorize a conta novamente.");
-    if (response.status === 403) throw new SyncError("Permissão insuficiente (403). Confira as permissões de leitura no aplicativo.");
+    if (response.status === 403) {
+      const code=await forbiddenCode(response);
+      throw new SyncError(resourceName(path)+": acesso negado (403) pelo Mercado Livre. Código: "+(code??"não informado")+". Escopos básicos do token: "+this.scopeSummary+". Revise as permissões no DevCenter.");
+    }
     if (!response.ok || response.status === 206) throw new SyncError("Mercado Livre retornou HTTP "+response.status+". Confira a disponibilidade do recurso.");
     // Bound response size as well as time and number of requests.
     let size = 0;
@@ -109,6 +161,7 @@ export class ManualReader {
     if(typeof decoded.accessToken!=="string" || typeof decoded.refreshToken!=="string") {
       throw new SyncError("Autorização inválida. Conecte a conta novamente.");
     }
+    this.scopeSummary=knownScope(decoded.scope);
     if(Date.parse(this.connection.expires_at)>Date.now()+60000) {
       this.token=decoded.accessToken; return;
     }
@@ -124,6 +177,7 @@ export class ManualReader {
       token_ciphertext:ciphertext,expires_at:new Date(Date.now()+t.expires_in*1000).toISOString(),updated_at:new Date().toISOString()
     }).eq("account_id",this.connection.account_id).eq("seller_id",this.connection.seller_id).eq("token_ciphertext",this.connection.token_ciphertext).select("account_id").maybeSingle();
     if(error || !data) throw new SyncError("A autorização foi alterada durante a execução. Conecte novamente se necessário.");
+    this.scopeSummary=knownScope(typeof t.scope==="string"?t.scope:decoded.scope);
     this.token=t.access_token;
   }
   private async page(path:string, params:Record<string,string>, key="results",version?:string):Promise<unknown[]> {
