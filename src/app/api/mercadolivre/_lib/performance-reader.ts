@@ -68,9 +68,22 @@ function qualityData(raw:unknown,key:string){
 }
 export async function performanceBatch(reader:ManualReader,items:Sale[],from:string,to:string,seller:string){
  const ids=items.map(s=>s.mlb);
- const visits=parseVisits(await reader.performanceGet("/items/visits",{ids:ids.join(","),date_from:from,date_to:nextDay(to)}),ids,from,to);
+ // The current Visits API allows only one item in ids for a date range.
+ // Validate each individual response; a missing item is never treated as zero.
+ const visits=new Map<string,number>();
+ for(const key of ids){
+  try{
+   const result=parseVisits(await reader.performanceGet("/items/visits",{ids:key,date_from:from,date_to:nextDay(to)}),[key],from,to);
+   visits.set(key,result.get(key)!);
+  }catch(e){
+   if(e instanceof SyncError)throw new SyncError("Visitas ("+key+"): "+e.message);
+   throw e;
+  }
+ }
  const meta=new Map<string,R>();
- const raw=list(await reader.performanceGet("/items",{ids:ids.join(","),attributes:"id,seller_id,title,status,seller_custom_field,attributes,variations"}));
+ let raw:unknown[];
+ try{raw=list(await reader.performanceGet("/items",{ids:ids.join(","),attributes:"id,seller_id,title,status,seller_custom_field,attributes,variations"}));}
+ catch(e){if(e instanceof SyncError)throw new SyncError("Metadados dos anúncios: "+e.message);throw e;}
  for(const v of raw){
   const result=obj(v);const body=obj(result.body);
   if(result.code!==200&&result.status_code!==200)throw new SyncError("Não foi possível consultar todos os anúncios do lote.");
@@ -86,7 +99,7 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
   const sku=str(m.seller_custom_field)??str(skuAttr?.value_name)??sale.sku;
   let quality:unknown=null,quality_status="available";
   try{quality=qualityData(await reader.performanceGet("/item/"+sale.mlb+"/performance"),sale.mlb);}
-  catch(e){if(e instanceof SyncError&&e.message.includes("HTTP 404"))quality_status="unavailable";else throw e;}
+  catch(e){if(e instanceof SyncError&&e.message.includes("HTTP 404"))quality_status="unavailable";else if(e instanceof SyncError)throw new SyncError("Qualidade ("+sale.mlb+"): "+e.message);else throw e;}
   const v=visits.get(sale.mlb)!;
   out.push({mlb:sale.mlb,sku,title:str(m.title)??sale.title,listing_status:str(m.status),visits:v,sales_count:sale.sales_count,units_sold:sale.units_sold,gross_sales:sale.gross_sales,conversion:v?Math.round(sale.sales_count/v*1000000)/10000:null,quality,quality_status});
  }
