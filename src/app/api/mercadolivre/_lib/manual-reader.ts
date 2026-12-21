@@ -195,8 +195,24 @@ export class ManualReader {
       if(total>MAX_RECORDS) throw new SyncError("A consulta excede 3.000 registros. Nenhum resultado incompleto foi salvo.");
       if(strict) {
         expectedTotal??=total;
-        if(total!==expectedTotal || (paging.offset!==undefined && paging.offset!==offset) || offset+list.length>total || (p.display!==undefined && p.display!=="complete")) {
-          throw new SyncError("Paginação de vendas inconsistente. Nenhum resultado incompleto foi salvo.");
+        // The response's display label describes its representation and is not
+        // a reliable assertion of pagination completeness. Validate actual
+        // counts/offsets and IDs instead; explicitly partial responses still fail.
+        const reportedOffset=paging.offset;
+        const normalizedOffset=typeof reportedOffset==="string"&&/^\d+$/.test(reportedOffset)?Number(reportedOffset):reportedOffset;
+        const display=typeof p.display==="string"?p.display.trim().toLowerCase():"";
+        const detail=" (offset "+offset+", retornados "+list.length+", total "+total+"). Nenhum resultado incompleto foi salvo.";
+        if(["partial","incomplete","truncated"].includes(display)) {
+          throw new SyncError("Paginação de vendas: API declarou resposta parcial"+detail);
+        }
+        if(total!==expectedTotal) {
+          throw new SyncError("Paginação de vendas: total mudou de "+expectedTotal+" para "+total+detail);
+        }
+        if(normalizedOffset!=null && normalizedOffset!==offset) {
+          throw new SyncError("Paginação de vendas: offset retornado divergente"+detail);
+        }
+        if(offset+list.length>total || list.length>50) {
+          throw new SyncError("Paginação de vendas: quantidade retornada excede o total ou limite"+detail);
         }
       }
       rows.push(...list); bounded(rows);
@@ -278,6 +294,17 @@ export class ManualReader {
         }
         const actual=saoPauloDay(new Date(closed));
         if(actual<from||actual>to) continue;
+        if(typeof order.status!=="string" || !order.status.trim()) throw new SyncError("Pedido sem status válido. Resultado anterior preservado.");
+        const lines=array(order.order_items);
+        if(!lines.length) throw new SyncError("Pedido sem itens. Resultado anterior preservado.");
+        for(const value of lines){
+          const line=obj(value), item=obj(line.item);
+          id(item.id);
+          if(typeof line.quantity!=="number" || !Number.isSafeInteger(line.quantity) || line.quantity<=0 ||
+             typeof line.unit_price!=="number" || !Number.isFinite(line.unit_price) || line.unit_price<0) {
+            throw new SyncError("Pedido sem quantidade ou preço válido. Resultado anterior preservado.");
+          }
+        }
         // Store order and pack identifiers, without buyer, address, contact
         // or payment details. pack_id may be null for orders without a pack.
         rows.push({...fields(order,["status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
