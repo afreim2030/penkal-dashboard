@@ -33,7 +33,9 @@ export function aggregateOrders(orders:unknown[]):Map<string,Sale>{
  return map;
 }
 export async function initializePerformance(reader:ManualReader,from:string,to:string){
- const ids=await reader.performanceCatalogIds();
+ // Performance uses active listings at the start of the manual run, plus
+ // every listing with gross sales in the selected period, even if now inactive.
+ const ids=await reader.performanceCatalogIds(true);
  const sales=aggregateOrders(await reader.performanceOrders(from,to));
  const keys=[...new Set([...ids.map(mlb),...sales.keys()])].sort();
  if(keys.length>3000)throw new SyncError("Mais de 3.000 anúncios. O período não foi aceito.");

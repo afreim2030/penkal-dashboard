@@ -222,12 +222,12 @@ export class ManualReader {
       offset+=list.length;
     }
   }
-  async performanceCatalogIds() {
+  async performanceCatalogIds(activeOnly=false) {
     const ids=new Set<string>();
     let cursor:string|undefined;
     let expected:number|undefined;
     for(;;) {
-      const payload=await this.request("/users/"+this.connection.seller_id+"/items/search",{search_type:"scan",limit:"100",...(cursor?{scroll_id:cursor}:{})});
+      const payload=await this.request("/users/"+this.connection.seller_id+"/items/search",{search_type:"scan",limit:"100",...(activeOnly?{status:"active"}:{}),...(cursor?{scroll_id:cursor}:{})});
       if(payload===null && cursor) break;
       const p=obj(payload);
       const pageTotal=obj(p.paging).total;
