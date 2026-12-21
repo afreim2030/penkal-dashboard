@@ -4,6 +4,7 @@ import {createClient} from "@/lib/supabase/server";
 import {belongsToSlot,getAdminClient,json,type AccountSlot} from "../_lib/integration";
 import {ManualReader,SyncError,type Connection} from "../_lib/manual-reader";
 import {initializePerformance,performanceBatch,validatePeriod,type Sale} from "../_lib/performance-reader";
+import {diagnoseVisits} from "../_lib/visits-diagnostic";
 export const runtime="nodejs";
 export const maxDuration=120;
 export const dynamic="force-dynamic";
@@ -47,13 +48,24 @@ export async function POST(req:NextRequest){
  try{
   const {from,to}=validatePeriod(body.from,body.to);
   const a=await account(body.slot);if(!a)return json({error:"Conta não autorizada."},401);accountId=a.id;
-  if(body.action!=="step"&&body.action!=="confirm_empty"&&body.action!=="retry_empty")return json({error:"Ação inválida."},400);
+  if(body.action!=="step"&&body.action!=="confirm_empty"&&body.action!=="retry_empty"&&body.action!=="validate_visits")return json({error:"Ação inválida."},400);
   const {data:conn,error:ce}=await db.from("mercado_livre_connections").select("account_id,seller_id,token_ciphertext,expires_at").eq("account_id",a.id).maybeSingle();
   if(ce||!conn)return json({error:"Autorize a conta antes de sincronizar."},409);
   const lease=randomUUID();
   const {data:claimed,error:le}=await db.rpc("claim_meli_performance",{p_account:a.id,p_owner:a.owner,p_run:lease});
   if(le||!claimed)return json({error:"Outra sincronização está em andamento. Aguarde e tente novamente."},409);
   lock=lease;
+  if(body.action==="validate_visits"){
+   if(from!==to)return json({error:"Selecione um único dia encerrado para validar visitas."},400);
+   const {data:existing,error:ee}=await db.from(TABLE).select("id,status").eq("account_id",a.id).eq("period_start",from).eq("period_end",to).maybeSingle();
+   if(ee||existing?.status!=="complete")return json({error:"Selecione um período de um dia já concluído."},409);
+   const {data:samples,error:se}=await db.from(ITEMS).select("mlb,sku,visits").eq("run_id",existing.id).order("visits",{ascending:false}).order("mlb").limit(10);
+   if(se||!samples?.length)return json({error:"Não há anúncios salvos para validar."},409);
+   const reader=new ManualReader(conn as Connection);
+   await reader.authorize();
+   const rows=await diagnoseVisits(reader,samples,from);
+   return json({ok:true,day:from,rows,requests:reader.calls});
+  }
   let {data:run,error:re}=await db.from(TABLE).select("*").eq("account_id",a.id).eq("period_start",from).eq("period_end",to).maybeSingle();
   if(re)throw new SyncError("Não foi possível consultar a execução.");
   if(!run){
