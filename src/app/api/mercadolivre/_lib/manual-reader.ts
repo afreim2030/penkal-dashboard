@@ -197,13 +197,14 @@ export class ManualReader {
         expectedTotal??=total;
         // The response's display label describes its representation and is not
         // a reliable assertion of pagination completeness. Validate actual
-        // counts/offsets and IDs instead; explicitly partial responses still fail.
+        // counts/offsets and IDs instead. Mercado Livre marks normal pages as
+        // partial when more orders remain; the full query must still match total.
         const reportedOffset=paging.offset;
         const normalizedOffset=typeof reportedOffset==="string"&&/^\d+$/.test(reportedOffset)?Number(reportedOffset):reportedOffset;
         const display=typeof p.display==="string"?p.display.trim().toLowerCase():"";
         const detail=" (offset "+offset+", retornados "+list.length+", total "+total+"). Nenhum resultado incompleto foi salvo.";
-        if(["partial","incomplete","truncated"].includes(display)) {
-          throw new SyncError("Paginação de vendas: API declarou resposta parcial"+detail);
+        if(["incomplete","truncated"].includes(display)) {
+          throw new SyncError("Paginação de vendas: API declarou resultado truncado"+detail);
         }
         if(total!==expectedTotal) {
           throw new SyncError("Paginação de vendas: total mudou de "+expectedTotal+" para "+total+detail);
