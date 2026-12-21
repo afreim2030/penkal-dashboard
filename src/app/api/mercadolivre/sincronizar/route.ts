@@ -26,17 +26,19 @@ export async function GET() {
     if(!admin) return json({error:"Integração não configurada."},503);
     const ids=auth.accounts.map(a=>a.id);
     if(!ids.length) return json({accounts:[]});
-    const [connections,history,locks]=await Promise.all([
+    const [connections,history,locks,emptyPending]=await Promise.all([
       admin.from("mercado_livre_connections").select("account_id,seller_nickname").in("account_id",ids),
       admin.from("mercado_livre_manual_syncs").select("account_id,category,status,last_attempt_at,last_success_at,error_message,record_count,request_count,period_from,period_to,coverage_start,completed_days").in("account_id",ids),
-      admin.from("mercado_livre_manual_locks").select("account_id,category,expires_at").in("account_id",ids)
+      admin.from("mercado_livre_manual_locks").select("account_id,category,expires_at").in("account_id",ids),
+      admin.from("mercado_livre_manual_empty_pending").select("id,account_id,category,data_day,created_at").in("account_id",ids).order("created_at",{ascending:true})
     ]);
-    if(connections.error||history.error||locks.error) return json({error:"Não foi possível carregar os registros locais."},503);
+    if(connections.error||history.error||locks.error||emptyPending.error) return json({error:"Não foi possível carregar os registros locais."},503);
     return json({accounts:auth.accounts.map(a=>{
       const connection=connections.data.find(c=>c.account_id===a.id);
       const lock=locks.data.find(l=>l.account_id===a.id && Date.parse(l.expires_at)>Date.now());
       return {id:a.id,name:a.name,slot:belongsToSlot(a.name,"penkal")?"penkal":"saopaulo",
         connected:!!connection,nickname:connection?.seller_nickname??null,busy:!!lock,
+        empty_pending:emptyPending.data.filter(e=>e.account_id===a.id),
         history:history.data.filter(h=>h.account_id===a.id).map(h=>{
           const closed=h.category==="vendas"||h.category==="publicidade";
           const days=h.coverage_start?Math.max(0,Math.floor((Date.parse(lastClosedDay())-Date.parse(h.coverage_start))/86400000)+1-(h.completed_days??0)):7;
@@ -60,6 +62,7 @@ export async function POST(request:NextRequest) {
   const body=input as Record<string,unknown>;
   if(!isCategory(body.category)||(body.slot!=="penkal"&&body.slot!=="saopaulo")) return json({error:"Selecione a conta e a categoria."},400);
   const category=body.category;
+  if(body.action!==undefined&&body.action!=="confirm_empty"&&body.action!=="retry_empty") return json({error:"Ação inválida."},400);
   try {
     const auth=await authorizedAccounts();
     if(!auth) return json({error:"Entre no Penkal Dashboard."},401);
@@ -68,6 +71,15 @@ export async function POST(request:NextRequest) {
     const account=matching[0];
     const admin=getAdminClient();
     if(!admin) return json({error:"Integração não configurada."},503);
+    if(body.action==="confirm_empty"||body.action==="retry_empty") {
+      if(typeof body.pendingId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.pendingId)) return json({error:"Identificador inválido."},400);
+      const {data:resolution,error}=await admin.rpc("resolve_mercado_livre_empty_pending",{
+        p_account:account.id,p_owner:auth.user.id,p_pending:body.pendingId,p_action:body.action==="confirm_empty"?"confirm":"retry"
+      });
+      if(error) return json({error:"Não foi possível registrar sua decisão."},503);
+      if(!resolution?.ok) return json({error:resolution?.reason==="busy"?"Aguarde a sincronização em andamento.":"Aviso não encontrado ou já resolvido. Atualize o status."},409);
+      return json({ok:true,message:body.action==="confirm_empty"?"Ausência de dados confirmada.":"Nova tentativa liberada. Clique em Sincronizar."});
+    }
     const {data:connection,error:lookupError}=await admin.from("mercado_livre_connections")
       .select("account_id,seller_id,token_ciphertext,expires_at").eq("account_id",account.id).maybeSingle();
     if(lookupError) return json({error:"Falha ao consultar a autorização local."},503);
@@ -83,20 +95,27 @@ export async function POST(request:NextRequest) {
     // authorizing the API so a fully covered account makes exactly zero calls.
     if(category==="vendas"||category==="publicidade") {
       const args={p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run};
-      let daysProcessed=0, records=0, pendingDays:number|null=null;
+      let daysProcessed=0, records=0, awaitingConfirmation=0, pendingDays:number|null=null;
       let failure:string|null=null;
       try {
         const {data:plan,error:planError}=await admin.rpc("plan_mercado_livre_incremental_sync",args);
-        if(planError||!plan||!Array.isArray(plan.days)||typeof plan.pending!=="number"||plan.days.length>7) {
+        if(planError||!plan||!Array.isArray(plan.days)||typeof plan.pending!=="number"||typeof plan.awaiting!=="number"||plan.days.length>7) {
           throw new SyncError("Não foi possível consultar as datas pendentes no banco.");
         }
         pendingDays=plan.pending;
+        awaitingConfirmation=plan.awaiting;
         if(plan.days.length>0) await reader.authorize();
         for(const day of plan.days) {
           if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>lastClosedDay()) {
             throw new SyncError("A data indicada pelo banco não está encerrada.");
           }
           const result=await reader.collect(category,day);
+          if(result.rows.length===0) {
+            const {data:registered,error:emptyError}=await admin.rpc("register_mercado_livre_empty_pending",{...args,p_day:day});
+            if(emptyError||!registered) throw new SyncError("Resposta vazia no dia "+day+", mas não foi possível registrar o aviso. Nenhum dado foi aceito.");
+            awaitingConfirmation++;
+            continue;
+          }
           const {data:saved,error:dayError}=await admin.rpc("commit_mercado_livre_incremental_day",{
             ...args,p_day:day,p_snapshot:result.rows,p_requests:reader.calls
           });
@@ -111,21 +130,39 @@ export async function POST(request:NextRequest) {
       const {data:finished,error:finishError}=await admin.rpc("finish_mercado_livre_incremental_sync",{
         ...args,p_ok:!failure,p_error:failure,p_requests:reader.calls
       });
-      if(finishError||!finished) return json({error:"Não foi possível confirmar o encerramento. Consulte o status antes de tentar novamente.",daysProcessed,pendingDays},503);
-      if(failure) return json({error:failure,daysProcessed,pendingDays,requests:reader.calls},502);
-      return json({ok:true,incremental:true,count:records,requests:reader.calls,daysProcessed,pendingDays});
+      if(finishError||!finished) return json({error:"Não foi possível confirmar o encerramento. Consulte o status antes de tentar novamente.",daysProcessed,pendingDays,awaitingConfirmation},503);
+      if(failure) return json({error:failure,daysProcessed,pendingDays,awaitingConfirmation,requests:reader.calls},502);
+      return json({ok:true,incremental:true,count:records,requests:reader.calls,daysProcessed,pendingDays,awaitingConfirmation});
     }
     let result:Awaited<ReturnType<ManualReader["collect"]>>|null=null;
     let message:string|null=null;
+    let emptyAwaiting=false;
+    const args={p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run};
     try {
-      await reader.authorize();
-      result=await reader.collect(category);
+      const {data:pending,error:pendingError}=await admin.from("mercado_livre_manual_empty_pending")
+        .select("id").eq("account_id",account.id).eq("category",category).is("data_day",null).maybeSingle();
+      if(pendingError) throw new SyncError("Não foi possível consultar os avisos locais.");
+      if(pending) {
+        emptyAwaiting=true;
+        message="Resposta vazia aguardando confirmação manual. Dados anteriores preservados.";
+      } else {
+        await reader.authorize();
+        result=await reader.collect(category);
+        if(result.rows.length===0) {
+          result=null;
+          const {data:registered,error:emptyError}=await admin.rpc("register_mercado_livre_empty_pending",{...args,p_day:null});
+          if(emptyError||!registered) throw new SyncError("Resposta vazia, mas não foi possível registrar o aviso. Dados anteriores preservados.");
+          emptyAwaiting=true;
+          message="Resposta vazia aguardando confirmação manual. Dados anteriores preservados.";
+        }
+      }
     } catch(e) { message=e instanceof SyncError?e.message:"Falha inesperada na coleta. Os dados anteriores foram preservados."; }
     const {data:completed,error:saveError}=await admin.rpc("finish_mercado_livre_manual_sync",{
       p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run,p_ok:!!result,p_error:message,
       p_requests:reader.calls,p_snapshot:result?.rows??null,p_from:result?.from??null,p_to:result?.to??null
     });
     if(saveError||!completed) return json({error:"Não foi possível confirmar o armazenamento. Confira o status antes de tentar novamente."},503);
+    if(emptyAwaiting) return json({ok:true,awaitingConfirmation:1,count:0,requests:reader.calls});
     if(!result) return json({error:message??"Falha na coleta.",requests:reader.calls},502);
     return json({ok:true,count:result.rows.length,requests:reader.calls,from:result.from,to:result.to});
   } catch { return json({error:"Não foi possível concluir a operação. Consulte o estado da sincronização."},503); }
