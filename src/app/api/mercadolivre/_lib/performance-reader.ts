@@ -50,9 +50,14 @@ export function parseVisits(raw:unknown,ids:string[],from:string,to:string){
  return out;
 }
 // Only listing-quality content; bounded size, no contact/payment/account details.
+class QualityUnavailable extends SyncError {}
 function qualityData(raw:unknown,key:string){
- const q=obj(raw);
- if(q.entity_id!==key||typeof q.score!=="number"||!Number.isFinite(q.score)||!Array.isArray(q.buckets))throw new SyncError("Qualidade retornou resposta incompleta para "+key);
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new QualityUnavailable("Qualidade não retornada para "+key);
+ const q=raw as R;
+ // Some API responses serialize a real score as text; never coerce null/empty to zero.
+ const score=typeof q.score==="number"?q.score:typeof q.score==="string"&&/^\d+(?:\.\d+)?$/.test(q.score)?Number(q.score):NaN;
+ if(q.error!=null||q.entity_id!==key||!Number.isFinite(score)||score<0||score>100||!Array.isArray(q.buckets))
+  throw new QualityUnavailable("Qualidade não disponível ou incompleta para "+key);
  const keys=new Set(["key","id","name","title","description","wording","status","score","level","level_wording","calculated_at","state","type","value","label","completed","applicable","objectives","actions","buckets","variables","rules","wordings","mode","tooltip","message","weight","progress","action_type","action_name","action_description","objective","recommendations","completed_actions","pending_actions"]);
  const clean=(v:unknown,depth=0):unknown=>{
   if(depth>9)return null;
@@ -62,8 +67,8 @@ function qualityData(raw:unknown,key:string){
   if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).filter(([k])=>keys.has(k)).map(([k,x])=>[k,clean(x,depth+1)]));
   return null;
  };
- const quality=clean(q);
- if(JSON.stringify(quality).length>24000)throw new SyncError("Resposta de qualidade acima do limite por anúncio.");
+ const quality=clean({...q,score});
+ if(JSON.stringify(quality).length>24000)throw new QualityUnavailable("Resposta de qualidade acima do limite por anúncio.");
  return quality;
 }
 export async function performanceBatch(reader:ManualReader,items:Sale[],from:string,to:string,seller:string){
@@ -113,7 +118,7 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
   const sku=str(m.seller_custom_field)??str(skuAttr?.value_name)??sale.sku;
   let quality:unknown=null,quality_status="available";
   try{quality=qualityData(await reader.performanceGet("/item/"+sale.mlb+"/performance"),sale.mlb);}
-  catch(e){if(e instanceof SyncError&&e.message.includes("HTTP 404"))quality_status="unavailable";else if(e instanceof SyncError)throw new SyncError("Qualidade ("+sale.mlb+"): "+e.message);else throw e;}
+  catch(e){if(e instanceof QualityUnavailable||(e instanceof SyncError&&e.message.includes("HTTP 404")))quality_status="unavailable";else if(e instanceof SyncError)throw new SyncError("Qualidade ("+sale.mlb+"): "+e.message);else throw e;}
   const v=visits.get(sale.mlb)!;
   out.push({mlb:sale.mlb,sku,title:str(m.title)??sale.title,listing_status:str(m.status),visits:v,sales_count:sale.sales_count,units_sold:sale.units_sold,gross_sales:sale.gross_sales,conversion:v?Math.round(sale.sales_count/v*1000000)/10000:null,quality,quality_status});
  }

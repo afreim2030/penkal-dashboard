@@ -93,9 +93,13 @@ export async function POST(req:NextRequest){
   const {error:writeError}=await db.from(ITEMS).upsert(rows.map(x=>({...x,run_id:run.id,collected_at:new Date().toISOString()})),{onConflict:"run_id,mlb"});
   if(writeError)throw new SyncError("Não foi possível gravar o lote. A execução pode ser retomada.");
   const cursor=run.cursor+rows.length,status=cursor===run.total?"complete":"pending";
-  const {error}=await db.from(TABLE).update({cursor,status,requests:run.requests+reader.calls,error_message:null,updated_at:new Date().toISOString(),completed_at:status==="complete"?new Date().toISOString():null}).eq("id",run.id);
+  // This is a database-only count; do not request any additional ML data.
+  const {count:qualityMissing,error:countError}=await db.from(ITEMS).select("mlb",{count:"exact",head:true}).eq("run_id",run.id).eq("quality_status","unavailable");
+  if(countError||qualityMissing===null)throw new SyncError("Não foi possível conferir a quantidade de anúncios sem qualidade. A execução pode ser retomada.");
+  const warning=qualityMissing>0?`Atenção: ${qualityMissing} anúncio(s) sem qualidade/recomendações disponíveis. Vendas e visitas validadas foram preservadas; qualidade não foi presumida como zero.`:null;
+  const {error}=await db.from(TABLE).update({cursor,status,requests:run.requests+reader.calls,error_message:warning,updated_at:new Date().toISOString(),completed_at:status==="complete"?new Date().toISOString():null}).eq("id",run.id);
   if(error)throw new SyncError("Não foi possível gravar o progresso. A execução pode ser retomada.");
-  return json({ok:true,status,cursor,total:run.total,requests:run.requests+reader.calls});
+  return json({ok:true,status,cursor,total:run.total,requests:run.requests+reader.calls,qualityMissing,warning});
  }catch(e){
   const message=e instanceof SyncError?e.message:"Falha inesperada na coleta de performance. Lotes anteriores preservados.";
   if(runId)await db.from(TABLE).update({status:"error",error_message:message,updated_at:new Date().toISOString()}).eq("id",runId).neq("status","complete").neq("status","awaiting_confirmation");
