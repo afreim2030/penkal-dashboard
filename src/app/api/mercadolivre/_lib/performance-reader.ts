@@ -16,8 +16,9 @@ export function aggregateOrders(orders:unknown[]):Map<string,Sale>{
  const map=new Map<string,Sale>();
  for(const value of orders){
   const o=obj(value);
-  if(o.status==="cancelled")continue;
-  if(o.status!=="paid"&&o.status!=="partially_refunded")throw new SyncError("Status de venda ainda não confirmado: resultado incompleto não aceito.");
+  // Business Metrics gross sales include confirmed orders before cancellations
+  // and refunds. Keep the source order status in the separate sales snapshot.
+  if(o.status!=="paid"&&o.status!=="partially_refunded"&&o.status!=="cancelled")throw new SyncError("Status de venda ainda não confirmado: resultado incompleto não aceito.");
   const seen=new Set<string>();
   for(const raw of list(o.order_items)){
    const line=obj(raw),item=obj(line.item),key=mlb(item.id);
