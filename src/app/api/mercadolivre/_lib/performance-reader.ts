@@ -68,6 +68,32 @@ function qualityData(raw:unknown,key:string){
 }
 export async function performanceBatch(reader:ManualReader,items:Sale[],from:string,to:string,seller:string){
  const ids=items.map(s=>s.mlb);
+ const meta=new Map<string,R>();
+ // Request the full envelope: projection can hide the per-item status.
+ // Only the validated SKU, title and status are retained; no raw body is saved.
+ let raw:unknown[];
+ try{raw=list(await reader.performanceGet("/items/bulk",{ids:ids.join(",")}));}
+ catch(e){if(e instanceof SyncError)throw new SyncError("Metadados dos anúncios: "+e.message);throw e;}
+ for(const v of raw){
+  const result=obj(v),code=result.status_code??result.code;
+  const rootId=typeof result.id==="string"&&ids.includes(result.id)?result.id:null;
+  if(code!=null&&code!==200&&code!=="200"){
+   const known=typeof code==="number"||typeof code==="string"&&/^\d{3}$/.test(code)?String(code):"inválido";
+   throw new SyncError("Metadados ("+(rootId??"lote")+"): HTTP "+known+". Lote não salvo.");
+  }
+  const body=obj(result.body);
+  const key=mlb(body.id);
+  // No successful row is inferred from a missing HTTP status alone.
+  // Require the actual listing fields, validated identity and owner, and
+  // reject error envelopes even if the HTTP status was omitted.
+  if(result.error!=null||body.error!=null||result.status_code==null&&result.code==null&&(!str(body.title)||!str(body.status)))
+   throw new SyncError("Metadados ("+key+"): resposta sem status ou dados válidos. Lote não salvo.");
+  if(!ids.includes(key)||meta.has(key)||String(body.seller_id)!==seller||result.id!=null&&result.id!==key)
+   throw new SyncError("Catálogo retornou anúncio de outra conta, divergente ou duplicado.");
+  if(!str(body.title)||!str(body.status))throw new SyncError("Metadados ("+key+"): título ou situação ausente. Lote não salvo.");
+  meta.set(key,body);
+ }
+ if(meta.size!==ids.length)throw new SyncError("Metadados incompletos: "+meta.size+"/"+ids.length+" anúncios. Lote não salvo.");
  // The current Visits API allows only one item in ids for a date range.
  // Validate each individual response; a missing item is never treated as zero.
  const visits=new Map<string,number>();
@@ -80,20 +106,6 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
    throw e;
   }
  }
- const meta=new Map<string,R>();
- let raw:unknown[];
- try{raw=list(await reader.performanceGet("/items/bulk",{ids:ids.join(","),attributes:"body.id,body.seller_id,body.title,body.status,body.seller_custom_field,body.attributes,body.variations"}));}
- catch(e){if(e instanceof SyncError)throw new SyncError("Metadados dos anúncios: "+e.message);throw e;}
- for(const v of raw){
-  const result=obj(v);
-  const code=result.status_code??result.code;
-  if(code!==200)throw new SyncError("Metadados: anúncio não retornado com sucesso no lote (HTTP "+(typeof code==="number"?code:"desconhecido")+").");
-  const body=obj(result.body);
-  const key=mlb(body.id);
-  if(!ids.includes(key)||meta.has(key)||String(body.seller_id)!==seller)throw new SyncError("Catálogo retornou anúncio de outra conta ou duplicado.");
-  meta.set(key,body);
- }
- if(meta.size!==ids.length)throw new SyncError("Metadados incompletos.");
  const out=[];
  for(const sale of items){
   const m=meta.get(sale.mlb)!;
