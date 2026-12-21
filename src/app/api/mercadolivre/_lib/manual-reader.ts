@@ -182,6 +182,8 @@ export class ManualReader {
   }
   private async page(path:string, params:Record<string,string>, key="results",version?:string):Promise<unknown[]> {
     let offset=0;
+    let expectedTotal:number|undefined;
+    const strict=path==="/orders/search";
     const rows:unknown[]=[];
     for(;;) {
       const p=obj(await this.request(path,{...params,limit:"50",offset:String(offset)},version));
@@ -191,6 +193,12 @@ export class ManualReader {
       const total=paging.total;
       if(typeof total!=="number" || !Number.isSafeInteger(total) || total<0) throw new SyncError("Paginação inválida da API.");
       if(total>MAX_RECORDS) throw new SyncError("A consulta excede 3.000 registros. Nenhum resultado incompleto foi salvo.");
+      if(strict) {
+        expectedTotal??=total;
+        if(total!==expectedTotal || (paging.offset!==undefined && paging.offset!==offset) || offset+list.length>total || (p.display!==undefined && p.display!=="complete")) {
+          throw new SyncError("Paginação de vendas inconsistente. Nenhum resultado incompleto foi salvo.");
+        }
+      }
       rows.push(...list); bounded(rows);
       if(offset+list.length>=total) return rows;
       if(!list.length) throw new SyncError("Paginação incompleta. Dados anteriores preservados.");
@@ -254,16 +262,30 @@ export class ManualReader {
     let rows:unknown[];
     if(category==="produtos") rows=await this.products();
     else if(category==="vendas") {
-      const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_created.from":period.from+"T00:00:00.000-03:00","order.date_created.to":period.to+"T23:59:59.999-03:00"});
-      // Exclude buyer, address, contact and payment details. Only sales facts are retained.
-      rows=out.map(v=>{
-        const order=obj(v);
-        return {...fields(order,["id","status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
+      const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_closed.from":period.from+"T00:00:00.000-03:00","order.date_closed.to":period.to+"T23:59:59.999-03:00"});
+      // The official report groups orders by confirmation date (date_closed).
+      // Mercado Livre may round filter boundaries to hours. Validate the actual
+      // local date after pagination so orders from adjacent days never enter.
+      const seen=new Set<string>();
+      rows=[];
+      for(const v of out) {
+        const order=obj(v), orderId=id(order.id);
+        if(seen.has(orderId)) throw new SyncError("Pedido repetido na paginação de vendas. Resultado anterior preservado; tente novamente.");
+        seen.add(orderId);
+        const closed=order.date_closed;
+        if(typeof closed!=="string" || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(closed) || !Number.isFinite(Date.parse(closed))) {
+          throw new SyncError("A API retornou um pedido sem data de confirmação válida. Resultado anterior preservado.");
+        }
+        if(saoPauloDay(new Date(closed))!==date) continue;
+        // Store order and pack identifiers, without buyer, address, contact
+        // or payment details. pack_id may be null for orders without a pack.
+        rows.push({...fields(order,["status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
+          id:orderId,pack_id:order.pack_id==null?null:id(order.pack_id),
           order_items:array(order.order_items).map(v=>{
             const line=obj(v);
             return {...fields(line,["quantity","unit_price","sale_fee","currency_id"]),item:fields(line.item,["id","title","seller_custom_field","seller_sku","variation_id"])};
-          })};
-      });
+          })});
+      }
     } else if(category==="publicidade") {
       if(this.advertisers===null) this.advertisers=array(obj(await this.request("/advertising/advertisers",{product_id:"PADS"},"1")).advertisers);
       const list=this.advertisers;
