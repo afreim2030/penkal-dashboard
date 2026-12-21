@@ -4,14 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
-  {key:"vendas",name:"Vendas",detail:"Pedidos dos últimos 7 dias (sem dados pessoais do comprador)."},
+  {key:"vendas",name:"Vendas",detail:"Pedidos de dias encerrados ainda não coletados (sem dados pessoais)."},
   {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status e identificação dos anúncios."},
-  {key:"publicidade",name:"Publicidade",detail:"Campanhas Product Ads e métricas dos últimos 7 dias."},
+  {key:"publicidade",name:"Publicidade",detail:"Métricas diárias Product Ads de datas encerradas ainda não coletadas."},
   {key:"full",name:"Estoque Full",detail:"Planejamento de reposição e estoque informado por esse recurso Full."}
 ] as const;
 type Category=(typeof CATEGORIES)[number]["key"];
 type Slot="penkal"|"saopaulo";
-type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null};
+type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null};
 type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[]};
 type Result={category:Category;message:string;ok:boolean};
 const ENDPOINT="/api/mercadolivre/sincronizar";
@@ -52,12 +52,17 @@ export default function IntegrationPage(){
           const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,category})});
           const data=await r.json();
           if(!r.ok||!data.ok) {
-            output.push({category,ok:false,message:data.error??"Não foi possível sincronizar."});
+            output.push({category,ok:false,message:(data.error??"Não foi possível sincronizar.")+(data.daysProcessed>0?" · "+data.daysProcessed+" dias concluídos e preservados.":"")});
             setResults(p=>({...p,[slot]:[...output]}));
             // Stop on concurrency, credentials, or upstream rate limits to prevent repeated work.
             if(r.status===409||r.status===401||String(data.error??"").includes("429")||String(data.error??"").includes("(401)"))break;
           }else{
-            output.push({category,ok:true,message:data.count+" registros salvos · "+data.requests+" consultas"});
+            const message=data.incremental?
+              (data.daysProcessed===0?"Dias encerrados já sincronizados · 0 consultas":
+                data.daysProcessed+" dia(s) concluído(s) · "+data.count+" registros · "+data.requests+" consultas"+
+                (data.pendingDays>0?" · "+data.pendingDays+" dia(s) pendente(s). Clique novamente para continuar.":" · Atualizado até ontem.")):
+              data.count+" registros salvos · "+data.requests+" consultas";
+            output.push({category,ok:true,message});
             setResults(p=>({...p,[slot]:[...output]}));
           }
         }catch{
@@ -86,7 +91,7 @@ export default function IntegrationPage(){
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
         <div><p className="font-medium text-sm">Coleta inicial para validação</p>
-          <p className="text-muted-foreground text-sm">As coletas são salvas separadamente. Os relatórios importados do Dashboard não são alterados nesta fase. Vendas e publicidade usam uma janela de 7 dias; cada categoria tem limite de 3.000 registros, 180 chamadas e 90 segundos. Falhas não substituem resultados anteriores.</p></div>
+          <p className="text-muted-foreground text-sm">Os dados ficam separados dos relatórios atuais. Vendas e publicidade: somente datas encerradas ainda não coletadas. A primeira coleta começa sete dias antes de hoje, e cada clique processa até sete datas pendentes. Hoje fica sempre de fora. Produtos e Full consultam a situação atual. Limites por execução: 180 consultas e 90 segundos; dias concluídos permanecem salvos mesmo se um dia posterior falhar.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
@@ -122,6 +127,9 @@ export default function IntegrationPage(){
                   <div className="space-y-1 text-xs">
                     <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(history?.last_success_at)}</span></p>
                     {history?.last_success_at&&<p className="text-muted-foreground">{history.record_count.toLocaleString("pt-BR")} registros {history.period_from&&history.period_to?"· "+history.period_from+" a "+history.period_to:""}</p>}
+                    {(category.key==="vendas"||category.key==="publicidade")&&<p className="text-muted-foreground">
+                      {history?.completed_days??0} dias concluídos · {history?.pending_days??7} pendentes · Hoje excluído
+                    </p>}
                     {history?.status==="error"&&!current&&<p role="alert" className="flex items-start gap-1 text-destructive"><AlertCircle className="size-4 shrink-0"/>{history.error_message}</p>}
                     {history?.status==="running"&&!current&&<p className="text-muted-foreground">Em execução</p>}
                     {current&&<p aria-live="polite" className={"flex items-start gap-1 "+(current.ok?"text-emerald-600":"text-destructive")}>{current.ok?<CheckCircle2 className="size-4 shrink-0"/>:<AlertCircle className="size-4 shrink-0"/>}{current.message}</p>}

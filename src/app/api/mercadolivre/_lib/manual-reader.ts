@@ -41,16 +41,22 @@ function saoPauloDay(day: Date) {
   const part = (key: string) => parts.find((p) => p.type === key)?.value ?? "";
   return part("year")+"-"+part("month")+"-"+part("day");
 }
-export function range() {
-  const end = new Date();
-  const start = new Date(end.getTime()-6*86400000);
-  return {from:saoPauloDay(start),to:saoPauloDay(end)};
+export function lastClosedDay() {
+  return saoPauloDay(new Date(Date.now()-86400000));
+}
+function closedDate(value: string | undefined) {
+  if(!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value+"T00:00:00Z")) ||
+    new Date(value+"T00:00:00Z").toISOString().slice(0,10)!==value || value>lastClosedDay()) {
+    throw new SyncError("Selecione uma data encerrada válida. O dia atual não pode ser coletado.");
+  }
+  return value;
 }
 
 export class ManualReader {
   calls = 0;
   private deadline = Date.now()+BUDGET_MS;
   private token = "";
+  private advertisers: unknown[] | null = null;
   constructor(private connection: Connection) {}
   private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams): Promise<unknown> {
     if (this.calls >= MAX_CALLS || Date.now() >= this.deadline) {
@@ -187,8 +193,9 @@ export class ManualReader {
     }
     return rows;
   }
-  async collect(category:Category) {
-    const period=range();
+  async collect(category:Category, day?:string) {
+    const date=category==="vendas"||category==="publicidade"?closedDate(day):null;
+    const period={from:date,to:date};
     const seller=id(this.connection.seller_id);
     let rows:unknown[];
     if(category==="produtos") rows=await this.products();
@@ -204,14 +211,15 @@ export class ManualReader {
           })};
       });
     } else if(category==="publicidade") {
-      const list=array(obj(await this.request("/advertising/advertisers",{product_id:"PADS"},"1")).advertisers);
+      if(this.advertisers===null) this.advertisers=array(obj(await this.request("/advertising/advertisers",{product_id:"PADS"},"1")).advertisers);
+      const list=this.advertisers;
       rows=[];
       for(const a of list) {
         const advertiser=obj(a);
         if(advertiser.site_id!=="MLB") continue;
         const advertiserId=id(advertiser.advertiser_id);
         const campaigns=await this.page("/advertising/MLB/advertisers/"+advertiserId+"/product_ads/campaigns/search",{
-          date_from:period.from,date_to:period.to,metrics:"clicks,prints,cost,cpc,ctr,acos,roas,units_quantity,total_amount"
+          date_from:date!,date_to:date!,metrics:"clicks,prints,cost,cpc,ctr,acos,roas,units_quantity,total_amount"
         },"results","2");
         for(const c of campaigns) rows.push({advertiser_id:advertiserId,...fields(c,["id","name","status","channel","daily_budget","budget","currency_id","acos_target","metrics"])});
         bounded(rows);
@@ -222,6 +230,6 @@ export class ManualReader {
     }
     bounded(rows);
     if(JSON.stringify(rows).length>2_500_000) throw new SyncError("Resultado excede o limite de armazenamento por execução.");
-    return {rows,from:category==="vendas"||category==="publicidade"?period.from:null,to:category==="vendas"||category==="publicidade"?period.to:null};
+    return {rows,from:date,to:date};
   }
 }
