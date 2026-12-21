@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import PerformancePanel from "./performance-panel";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
@@ -22,6 +23,7 @@ const btn="inline-flex items-center justify-center gap-2 rounded-md border px-3 
 export default function IntegrationPage(){
   const [accounts,setAccounts]=useState<Account[]>([]);
   const [loading,setLoading]=useState(true);
+  const [performanceBusy,setPerformanceBusy]=useState(false);
   const [error,setError]=useState("");
   const [running,setRunning]=useState<{slot:Slot;category:Category;step:number;total:number}|null>(null);
   const [results,setResults]=useState<Record<string,Result[]>>({});
@@ -41,7 +43,7 @@ export default function IntegrationPage(){
   // Status is read from the local database only. This never calls Mercado Livre.
   useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
   async function sync(slot:Slot,categories:Category[]){
-    if(inFlight.current)return;
+    if(inFlight.current||performanceBusy)return;
     inFlight.current=true;
     setResults(p=>({...p,[slot]:[]}));
     const output:Result[]=[];
@@ -78,7 +80,7 @@ export default function IntegrationPage(){
     }finally{inFlight.current=false;setRunning(null);if(mounted.current)await load();}
   }
   async function resolveEmpty(slot:Slot,pending:PendingEmpty,action:"confirm_empty"|"retry_empty"){
-    if(inFlight.current)return;
+    if(inFlight.current||performanceBusy)return;
     if(action==="confirm_empty"&&!window.confirm(pending.data_day?
       "Você conferiu no Mercado Livre e confirma que esta data realmente não possui dados?":
       "Você conferiu no Mercado Livre e confirma que não há dados? O resultado anterior válido será substituído por zero registros."))return;
@@ -117,7 +119,7 @@ export default function IntegrationPage(){
       {slots.map(slot=>{
         const account=accounts.find(a=>a.slot===slot);
         const slotName=slot==="penkal"?"Penkal":"São Paulo";
-        const blocked=!account?.connected||account.busy||!!running||!!resolving||loading;
+        const blocked=!account?.connected||account.busy||!!running||!!resolving||loading||performanceBusy;
         return (
           <section key={slot} className="overflow-hidden rounded-xl border bg-card">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b p-5">
@@ -129,7 +131,7 @@ export default function IntegrationPage(){
                   </p></div>
               </div>
               <div className="flex flex-wrap gap-2">
-                {!loading&&account&&!account.busy&&!running&&!resolving&&<a className={btn} href={"/api/mercadolivre/autorizar?conta="+slot}><Link2 className="size-4"/>{account.connected?"Reautorizar":"Autorizar conta"}</a>}
+                {!loading&&account&&!account.busy&&!running&&!resolving&&!performanceBusy&&<a className={btn} href={"/api/mercadolivre/autorizar?conta="+slot}><Link2 className="size-4"/>{account.connected?"Reautorizar":"Autorizar conta"}</a>}
                 <button type="button" disabled={blocked} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-primary-foreground text-sm font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50" onClick={()=>void sync(slot,CATEGORIES.map(c=>c.key))}>
                   <CloudDownload className="size-4"/> Sincronizar tudo
                 </button>
@@ -169,6 +171,7 @@ export default function IntegrationPage(){
                 </div>;
               })}
             </div>
+            <PerformancePanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
           </section>
         );
       })}

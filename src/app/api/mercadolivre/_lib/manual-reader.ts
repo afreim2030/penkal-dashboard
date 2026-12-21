@@ -205,7 +205,7 @@ export class ManualReader {
       offset+=list.length;
     }
   }
-  private async products() {
+  async performanceCatalogIds() {
     const ids=new Set<string>();
     let cursor:string|undefined;
     let expected:number|undefined;
@@ -232,7 +232,10 @@ export class ManualReader {
       }
     }
     if(expected!==undefined&&ids.size!==expected) throw new SyncError("O catálogo mudou ou a paginação não retornou todos os anúncios. Dados anteriores preservados.");
-    const list=[...ids], rows:RecordData[]=[];
+    return [...ids];
+  }
+  private async products() {
+    const list=await this.performanceCatalogIds(), rows:RecordData[]=[];
     // Groups of 20: one batch request at a time to avoid bursts.
     const keys=["id","seller_id","title","status","price","currency_id","available_quantity","sold_quantity","seller_custom_field","inventory_id","user_product_id","last_updated","shipping","attributes","variations"];
     for(let i=0;i<list.length;i+=20) {
@@ -255,19 +258,16 @@ export class ManualReader {
     }
     return rows;
   }
-  async collect(category:Category, day?:string) {
-    const date=category==="vendas"||category==="publicidade"?closedDate(day):null;
-    const period={from:date,to:date};
+  async performanceOrders(from:string,to:string) {
+    closedDate(from); closedDate(to);
+    if(from>to) throw new SyncError("Período inválido.");
     const seller=id(this.connection.seller_id);
-    let rows:unknown[];
-    if(category==="produtos") rows=await this.products();
-    else if(category==="vendas") {
-      const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_closed.from":period.from+"T00:00:00.000-03:00","order.date_closed.to":period.to+"T23:59:59.999-03:00"});
+      const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_closed.from":from+"T00:00:00.000-03:00","order.date_closed.to":to+"T23:59:59.999-03:00"});
       // The official report groups orders by confirmation date (date_closed).
       // Mercado Livre may round filter boundaries to hours. Validate the actual
       // local date after pagination so orders from adjacent days never enter.
       const seen=new Set<string>();
-      rows=[];
+      const rows:RecordData[]=[];
       for(const v of out) {
         const order=obj(v), orderId=id(order.id);
         if(seen.has(orderId)) throw new SyncError("Pedido repetido na paginação de vendas. Resultado anterior preservado; tente novamente.");
@@ -276,7 +276,8 @@ export class ManualReader {
         if(typeof closed!=="string" || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(closed) || !Number.isFinite(Date.parse(closed))) {
           throw new SyncError("A API retornou um pedido sem data de confirmação válida. Resultado anterior preservado.");
         }
-        if(saoPauloDay(new Date(closed))!==date) continue;
+        const actual=saoPauloDay(new Date(closed));
+        if(actual<from||actual>to) continue;
         // Store order and pack identifiers, without buyer, address, contact
         // or payment details. pack_id may be null for orders without a pack.
         rows.push({...fields(order,["status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
@@ -286,6 +287,19 @@ export class ManualReader {
             return {...fields(line,["quantity","unit_price","sale_fee","currency_id"]),item:fields(line.item,["id","title","seller_custom_field","seller_sku","variation_id"])};
           })});
       }
+    return rows;
+  }
+  async performanceGet(path:string,params:Record<string,string>={}) {
+    if(path!=="/items/visits"&&path!=="/items"&&!/^\/item\/MLB\d+\/performance$/.test(path)) throw new SyncError("Recurso de performance inválido.");
+    return this.request(path,params);
+  }
+  async collect(category:Category, day?:string) {
+    const date=category==="vendas"||category==="publicidade"?closedDate(day):null;
+    const seller=id(this.connection.seller_id);
+    let rows:unknown[];
+    if(category==="produtos") rows=await this.products();
+    else if(category==="vendas") {
+      rows=await this.performanceOrders(date!,date!);
     } else if(category==="publicidade") {
       if(this.advertisers===null) this.advertisers=array(obj(await this.request("/advertising/advertisers",{product_id:"PADS"},"1")).advertisers);
       const list=this.advertisers;

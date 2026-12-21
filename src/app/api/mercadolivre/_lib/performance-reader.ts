@@ -1,0 +1,94 @@
+import { SyncError, lastClosedDay, type ManualReader } from "./manual-reader";
+
+export type Sale = {mlb:string; sku:string|null; title:string|null; sales_count:number; units_sold:number; gross_sales:number};
+type R=Record<string,unknown>;
+const obj=(v:unknown):R=>{if(!v||typeof v!=="object"||Array.isArray(v))throw new SyncError("Resposta de performance inválida.");return v as R;};
+const list=(v:unknown):unknown[]=>{if(!Array.isArray(v))throw new SyncError("Lista de performance inválida.");return v;};
+const str=(v:unknown)=>typeof v==="string"&&v.trim()?v.trim().slice(0,400):null;
+const mlb=(v:unknown)=>{if(typeof v!=="string"||!/^MLB\d+$/.test(v))throw new SyncError("MLB inválido na coleta.");return v;};
+export function nextDay(d:string){return new Date(Date.parse(d+"T00:00:00Z")+86400000).toISOString().slice(0,10);}
+export function validatePeriod(from:unknown,to:unknown){
+  const valid=(d:unknown):d is string=>typeof d==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+"T00:00:00Z"))&&new Date(d+"T00:00:00Z").toISOString().slice(0,10)===d;
+  if(!valid(from)||!valid(to)||from>to||to>lastClosedDay()||Date.parse(to)-Date.parse(from)>6*86400000||Date.parse(lastClosedDay())-Date.parse(from)>149*86400000)throw new SyncError("Escolha até 7 dias encerrados, dentro dos últimos 150 dias.");
+  return {from,to};
+}
+export function aggregateOrders(orders:unknown[]):Map<string,Sale>{
+ const map=new Map<string,Sale>();
+ for(const value of orders){
+  const o=obj(value);
+  if(o.status==="cancelled")continue;
+  if(o.status!=="paid"&&o.status!=="partially_refunded")throw new SyncError("Status de venda ainda não confirmado: resultado incompleto não aceito.");
+  const seen=new Set<string>();
+  for(const raw of list(o.order_items)){
+   const line=obj(raw),item=obj(line.item),key=mlb(item.id);
+   const quantity=line.quantity,price=line.unit_price;
+   if(typeof quantity!=="number"||!Number.isSafeInteger(quantity)||quantity<=0||typeof price!=="number"||!Number.isFinite(price)||price<0)throw new SyncError("Quantidade ou preço inválido em vendas.");
+   const s=map.get(key)??{mlb:key,sku:null,title:null,sales_count:0,units_sold:0,gross_sales:0};
+   s.sku??=str(item.seller_sku)??str(item.seller_custom_field);s.title??=str(item.title);
+   if(!seen.has(key)){s.sales_count++;seen.add(key);}
+   s.units_sold+=quantity;s.gross_sales=Math.round((s.gross_sales+quantity*price)*100)/100;map.set(key,s);
+  }
+ }
+ return map;
+}
+export async function initializePerformance(reader:ManualReader,from:string,to:string){
+ const ids=await reader.performanceCatalogIds();
+ const sales=aggregateOrders(await reader.performanceOrders(from,to));
+ const keys=[...new Set([...ids.map(mlb),...sales.keys()])].sort();
+ if(keys.length>3000)throw new SyncError("Mais de 3.000 anúncios. O período não foi aceito.");
+ return keys.map(key=>sales.get(key)??{mlb:key,sku:null,title:null,sales_count:0,units_sold:0,gross_sales:0});
+}
+export function parseVisits(raw:unknown,ids:string[],from:string,to:string){
+ const out=new Map<string,number>();
+ for(const entry of Array.isArray(raw)?raw:[raw]){
+  const v=obj(entry),key=mlb(v.item_id);
+  if(!ids.includes(key)||out.has(key)||typeof v.total_visits!=="number"||!Number.isSafeInteger(v.total_visits)||v.total_visits<0||
+    typeof v.date_from!=="string"||v.date_from.slice(0,10)!==from||typeof v.date_to!=="string"||v.date_to.slice(0,10)!==nextDay(to))throw new SyncError("Visitas retornaram período ou anúncio divergente. Nenhum zero foi presumido.");
+  out.set(key,v.total_visits);
+ }
+ if(out.size!==ids.length)throw new SyncError("Visitas incompletas; o lote foi preservado para nova tentativa.");
+ return out;
+}
+// Only listing-quality content; bounded size, no contact/payment/account details.
+function qualityData(raw:unknown,key:string){
+ const q=obj(raw);
+ if(q.entity_id!==key||typeof q.score!=="number"||!Number.isFinite(q.score)||!Array.isArray(q.buckets))throw new SyncError("Qualidade retornou resposta incompleta para "+key);
+ const keys=new Set(["key","id","name","title","description","wording","status","score","level","level_wording","calculated_at","state","type","value","label","completed","applicable","objectives","actions","buckets","variables","tooltip","message","weight","progress","action_type","action_name","action_description","objective","recommendations","completed_actions","pending_actions"]);
+ const clean=(v:unknown,depth=0):unknown=>{
+  if(depth>9)return null;
+  if(typeof v==="string")return v.slice(0,500);
+  if(typeof v==="number"||typeof v==="boolean"||v===null)return v;
+  if(Array.isArray(v))return v.slice(0,80).map(x=>clean(x,depth+1));
+  if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).filter(([k])=>keys.has(k)).map(([k,x])=>[k,clean(x,depth+1)]));
+  return null;
+ };
+ const quality=clean(q);
+ if(JSON.stringify(quality).length>24000)throw new SyncError("Resposta de qualidade acima do limite por anúncio.");
+ return quality;
+}
+export async function performanceBatch(reader:ManualReader,items:Sale[],from:string,to:string,seller:string){
+ const ids=items.map(s=>s.mlb);
+ const visits=parseVisits(await reader.performanceGet("/items/visits",{ids:ids.join(","),date_from:from,date_to:nextDay(to)}),ids,from,to);
+ const meta=new Map<string,R>();
+ const raw=list(await reader.performanceGet("/items",{ids:ids.join(","),attributes:"id,seller_id,title,status,seller_custom_field,attributes,variations"}));
+ for(const v of raw){
+  const result=obj(v);const body=obj(result.body);
+  if(result.code!==200&&result.status_code!==200)throw new SyncError("Não foi possível consultar todos os anúncios do lote.");
+  const key=mlb(body.id);
+  if(!ids.includes(key)||meta.has(key)||String(body.seller_id)!==seller)throw new SyncError("Catálogo retornou anúncio de outra conta ou duplicado.");
+  meta.set(key,body);
+ }
+ if(meta.size!==ids.length)throw new SyncError("Metadados incompletos.");
+ const out=[];
+ for(const sale of items){
+  const m=meta.get(sale.mlb)!;
+  const skuAttr=Array.isArray(m.attributes)?m.attributes.map(obj).find(a=>a.id==="SELLER_SKU"):undefined;
+  const sku=str(m.seller_custom_field)??str(skuAttr?.value_name)??sale.sku;
+  let quality:unknown=null,quality_status="available";
+  try{quality=qualityData(await reader.performanceGet("/item/"+sale.mlb+"/performance"),sale.mlb);}
+  catch(e){if(e instanceof SyncError&&e.message.includes("HTTP 404"))quality_status="unavailable";else throw e;}
+  const v=visits.get(sale.mlb)!;
+  out.push({mlb:sale.mlb,sku,title:str(m.title)??sale.title,listing_status:str(m.status),visits:v,sales_count:sale.sales_count,units_sold:sale.units_sold,gross_sales:sale.gross_sales,conversion:v?Math.round(sale.sales_count/v*1000000)/10000:null,quality,quality_status});
+ }
+ return out;
+}
