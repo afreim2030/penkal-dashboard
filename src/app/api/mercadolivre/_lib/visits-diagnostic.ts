@@ -16,15 +16,13 @@ function total(v:unknown){
  if(typeof v!=="number"||!Number.isSafeInteger(v)||v<0)throw new SyncError("Total de visitas inválido.");
  return v;
 }
-export function parseDiagnostic(raw:unknown,mlb:string,day:string,window:boolean):Result{
+export function parseDiagnostic(raw:unknown,mlb:string,day:string):Result{
  const r=record(Array.isArray(raw)&&raw.length===1?raw[0]:raw);
  if(r.item_id!==mlb||r.error!=null)throw new SyncError("Anúncio divergente ou erro na resposta.");
  const from=date(r.date_from),to=date(r.date_to),visits=total(r.total_visits);
- if(window){
-  if(r.last!==1||r.unit!=="day"||from.slice(0,10)!==day||to.slice(0,10)!==nextDay(day)||!Array.isArray(r.results)||r.results.length!==1)throw new SyncError("Janela não confirmou exatamente um dia: "+from+" a "+to+".");
-  const row=record(r.results[0]);
-  if(date(row.date).slice(0,10)!==day||total(row.total)!==visits)throw new SyncError("Detalhamento diário divergente do total.");
- }
+ // This is a diagnostic, not a trusted production metric. Preserve the
+ // returned end date for comparison; APIs may normalize an inclusive end.
+ if(from.slice(0,10)!==day||![day,nextDay(day)].includes(to.slice(0,10)))throw new SyncError("Período retornado divergente: "+from+" a "+to+".");
  return {visits,from,to,error:null};
 }
 export async function diagnoseVisits(reader:ManualReader,samples:Sample[],day:string){
@@ -32,18 +30,17 @@ export async function diagnoseVisits(reader:ManualReader,samples:Sample[],day:st
  const rows=[];
  for(const s of samples){
   if(!/^MLB\d+$/.test(s.mlb)||!Number.isSafeInteger(s.visits)||s.visits<0)throw new SyncError("Anúncio salvo inválido.");
-  const check=async(window:boolean):Promise<Result>=>{
+  const check=async():Promise<Result>=>{
    try{
-    const raw=window?await reader.performanceGet("/items/"+s.mlb+"/visits/time_window",{last:"1",unit:"day",ending:nextDay(day)})
-     :await reader.performanceGet("/items/visits",{ids:s.mlb,date_from:day+"T00:00:00.000-03:00",date_to:day+"T23:59:59.999-03:00"});
-    try{return parseDiagnostic(raw,s.mlb,day,window);}
+    const raw=await reader.performanceGet("/items/visits",{ids:s.mlb,date_from:day,date_to:day});
+    try{return parseDiagnostic(raw,s.mlb,day);}
     catch(e){if(e instanceof SyncError)return {visits:null,from:null,to:null,error:e.message};throw e;}
    }catch(e){
     if(e instanceof SyncError&&/^Mercado Livre retornou HTTP (400|404|410|422)\./.test(e.message))return {visits:null,from:null,to:null,error:e.message};
     throw e;
    }
   };
-  rows.push({mlb:s.mlb,sku:s.sku,saved:s.visits,window:await check(true),local:await check(false)});
+  rows.push({mlb:s.mlb,sku:s.sku,saved:s.visits,inclusive:await check()});
  }
  return rows;
 }

@@ -5,7 +5,7 @@ import {RefreshCw,PauseCircle} from "lucide-react";
 const API="/api/mercadolivre/performance";
 type Run={id:string;period_start:string;period_end:string;status:string;cursor:number;total:number;requests:number;error_message:string|null;completed_at:string|null};
 type VisitMethod={visits:number|null;from:string|null;to:string|null;error:string|null};
-type VisitTest={day:string;requests:number;rows:{mlb:string;sku:string|null;saved:number;window:VisitMethod;local:VisitMethod}[]};
+type VisitTest={day:string;requests:number;rows:{mlb:string;sku:string|null;saved:number;inclusive:VisitMethod}[]};
 type Row={mlb:string;sku:string|null;title:string|null;listing_status:string|null;visits:number;sales_count:number;units_sold:number;gross_sales:number;conversion:number|null;quality:{score?:number;level_wording?:string;buckets?:unknown[]}|null;quality_status:string};
 function yesterday(){
  const p=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
@@ -103,10 +103,10 @@ export default function PerformancePanel({slot,connected,disabled,onBusy}:{slot:
   {run?.status==="awaiting_confirmation"&&<div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"><p>Não houve vendas no período. Confira antes de aceitar. Nenhum dado é considerado concluído sem confirmação.</p><button type="button" className={button} disabled={blocked} onClick={()=>{if(window.confirm("Confirma que realmente não houve vendas neste período?"))void sync("confirm_empty");}}>Confirmar ausência de vendas</button> <button type="button" className={button} disabled={blocked} onClick={()=>void sync("retry_empty")}>Liberar nova tentativa</button></div>}
   {run?.status==="complete"&&from===to&&<div className="space-y-2 rounded-md border p-3 text-xs">
    <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium">Diagnóstico de visitas</p><button type="button" className={button} disabled={blocked} onClick={()=>void validateVisits()}>{validating?"Validando visitas...":"Validar visitas"}</button></div>
-   <p className="text-muted-foreground">Até 10 anúncios com mais visitas salvas. Compara o valor salvo com a janela de um dia e o intervalo no horário de Brasília. Nenhum relatório será alterado.</p>
+   <p className="text-muted-foreground">Até 10 anúncios com mais visitas salvas. Compara o valor salvo com a consulta usando a mesma data inicial e final, sem acrescentar um dia. Nenhum relatório será alterado.</p>
    {diagnosticError&&<p role="alert" className="text-destructive">{diagnosticError}</p>}
    {diagnostic&&diagnostic.day===from&&<><p aria-live="polite">{diagnostic.rows.length} anúncios testados · {diagnostic.requests} consultas · {format(diagnostic.day)}</p>
-    <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b">{["MLB / SKU","Salvo","Janela de 1 dia","Horário de Brasília"].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead><tbody>{diagnostic.rows.map(r=><tr key={r.mlb} className="border-b"><td className="p-2">{r.mlb} · {r.sku??"—"}</td><td className="p-2">{num(r.saved)}</td>{[r.window,r.local].map((m,i)=><td key={i} className="p-2">{m.visits===null?<span className="text-destructive">{m.error}</span>:<>{num(m.visits)}<p className="text-muted-foreground">{m.from} → {m.to}</p></>}</td>)}</tr>)}</tbody></table></div>
+    <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b">{["MLB / SKU","Salvo","Teste sem dia adicional"].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead><tbody>{diagnostic.rows.map(r=><tr key={r.mlb} className="border-b"><td className="p-2">{r.mlb} · {r.sku??"—"}</td><td className="p-2">{num(r.saved)}</td>{[r.inclusive].map((m,i)=><td key={i} className="p-2">{m.visits===null?<span className="text-destructive">{m.error}</span>:<>{num(m.visits)}<p className="text-muted-foreground">{m.from} → {m.to}</p></>}</td>)}</tr>)}</tbody></table></div>
     <label className="grid gap-1">Resultado para copiar e enviar<textarea readOnly rows={5} className="w-full rounded-md border bg-background p-2 font-mono" value={JSON.stringify(diagnostic,null,2)} onFocus={e=>e.target.select()}/></label>
    </>}
   </div>}
