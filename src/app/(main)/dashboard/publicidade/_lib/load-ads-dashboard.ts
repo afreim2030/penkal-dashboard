@@ -10,6 +10,8 @@ export interface AdsRankRow {
   impressions: number;
   clicks: number;
   sales: number;
+  salesComplete?: boolean;
+  apiUnits?: number;
   ctr?: number;
   cpc?: number;
   acos: number | null;
@@ -18,12 +20,15 @@ export interface AdsRankRow {
 
 export interface AdsDashboardData {
   period: { start: string; end: string } | null;
+  coverage?: { apiDays: number; sheetDays: number; requestedDays: number };
   summary: {
     investment: number;
     revenue: number;
     impressions: number;
     clicks: number;
     sales: number;
+    salesComplete?: boolean;
+    apiUnits?: number;
     directSales: number;
     indirectSales: number;
     campaigns: number;

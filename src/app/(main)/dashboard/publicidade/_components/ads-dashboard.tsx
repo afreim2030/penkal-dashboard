@@ -116,7 +116,11 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
     }),
     [data.listings, listingDirection, listingSort, listingsWithoutSales, onlyWithoutSales],
   );
-  if (!data.period || data.summary.rows === 0) {
+  const coverage = data.coverage;
+  const apiDays = coverage?.apiDays ?? 0;
+  const sheetDays = coverage?.sheetDays ?? 0;
+  const missingDays = coverage ? coverage.requestedDays - apiDays - sheetDays : 0;
+  if (!data.period) {
     return (
       <div className="flex flex-col gap-5">
         <div>
@@ -127,7 +131,7 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
         </div>
         <Alert>
           <Info />
-          <AlertTitle>Nenhum relatório de publicidade importado</AlertTitle>
+          <AlertTitle>Nenhum dado de publicidade disponível</AlertTitle>
           <AlertDescription>
             A estrutura do painel está pronta. Quando os dados de campanhas forem importados, os indicadores aparecerão
             aqui sem misturar publicidade com vendas orgânicas.
@@ -158,6 +162,18 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
         </form>
       </div>
 
+      {coverage && (apiDays > 0 || missingDays > 0) ? (
+        <Alert>
+          <Info />
+          <AlertTitle>Fontes e cobertura do período</AlertTitle>
+          <AlertDescription>
+            {sheetDays} dia(s) de planilha · {apiDays} dia(s) da API · {missingDays} dia(s) sem dados.
+            {apiDays > 0 ? " A API fornece métricas por campanha e unidades atribuídas, não a quantidade de vendas nem o detalhe por MLB. Os rankings por anúncio abrangem somente os dias da planilha." : ""}
+            {missingDays > 0 ? " Os totais são parciais." : ""}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
@@ -174,7 +190,9 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
             <CardTitle className="text-2xl tabular-nums">{currency.format(data.summary.revenue)}</CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">
-            {integer.format(data.summary.sales)} vendas atribuídas
+            {data.summary.salesComplete === false
+              ? `${integer.format(data.summary.apiUnits ?? 0)} unidades atribuídas (API)${sheetDays > 0 ? ` · ${integer.format(data.summary.sales)} vendas (planilha)` : ""}`
+              : `${integer.format(data.summary.sales)} vendas atribuídas`}
           </CardContent>
         </Card>
         <Card>
@@ -233,7 +251,8 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
                 <SortHeader label="Investimento" value="investment" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
                 <SortHeader label="Receita" value="revenue" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
                 <SortHeader label="Cliques" value="clicks" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
-                <SortHeader label="Vendas" value="sales" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
+                <SortHeader label={apiDays > 0 ? "Vendas (planilha)" : "Vendas"} value="sales" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
+                {apiDays > 0 ? <TableHead className="text-right">Unidades (API)</TableHead> : null}
                 <SortHeader label="ACOS" value="acos" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
                 <SortHeader label="ROAS" value="roas" active={campaignSort} direction={campaignDirection} onChange={changeCampaignSort} />
               </TableRow>
@@ -245,7 +264,8 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
                   <TableCell className="text-right tabular-nums">{currency.format(row.investment)}</TableCell>
                   <TableCell className="text-right tabular-nums">{currency.format(row.revenue)}</TableCell>
                   <TableCell className="text-right tabular-nums">{integer.format(row.clicks)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{integer.format(row.sales)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.salesComplete === false && sheetDays === 0 ? "—" : integer.format(row.sales)}</TableCell>
+                  {apiDays > 0 ? <TableCell className="text-right tabular-nums">{row.salesComplete === false ? integer.format(row.apiUnits ?? 0) : "—"}</TableCell> : null}
                   <TableCell className="text-right tabular-nums">{optionalPercent(row.acos)}</TableCell>
                   <TableCell className="text-right tabular-nums">
                     {optionalDecimal(row.roas)}
@@ -267,7 +287,7 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
                 {onlyWithoutSales
                   ? `${integer.format(listingsWithoutSales.length)} anúncios sem vendas · gasto total ${currency.format(investmentWithoutSales)}`
                   : "Consolidado pelo MLB dentro do mesmo período de publicidade."}
-                {" "}Status do anúncio conforme o cadastro mais recente importado.
+                {" "}Status do anúncio conforme o cadastro mais recente importado. {apiDays > 0 ? `Detalhamento disponível apenas nos ${sheetDays} dia(s) de planilha.` : ""}
               </CardDescription>
             </div>
             <button
@@ -297,7 +317,7 @@ export function AdsDashboard({ data }: { data: AdsDashboardData }) {
             </TableHeader>
             <TableBody>
               {listings.length === 0 ? (
-                <TableRow><TableCell colSpan={10} className="py-8 text-center text-muted-foreground">Nenhum anúncio com gasto e sem vendas neste período.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="py-8 text-center text-muted-foreground">{apiDays > 0 && sheetDays === 0 ? "Detalhamento por MLB indisponível na API; importe o relatório de anúncios para este período." : onlyWithoutSales ? "Nenhum anúncio com gasto e sem vendas nos dados disponíveis." : "Nenhum anúncio disponível nos dados deste período."}</TableCell></TableRow>
               ) : listings.map((row, index) => (
                 <TableRow key={`${row.mlb ?? "sem-mlb"}-${index}`}>
                   <TableCell className="font-medium">{row.mlb ?? "—"}</TableCell>
