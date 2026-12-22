@@ -60,7 +60,7 @@ const ERROR_CODES = new Set([
 ]);
 function resourceName(path:string) {
   if(path==="/orders/search") return "Vendas";
-  if(path==="/billing/integration/group/ML/order/details") return "Financeiro: detalhes por pedido";
+  if(path.startsWith("/billing/integration/")) return "Financeiro: faturamento";
   if(path==="/advertising/advertisers") return "Publicidade: anunciantes";
   if(path.startsWith("/advertising/")) return "Publicidade: campanhas";
   if(path.includes("/items/search")||path==="/items/bulk") return "Produtos";
@@ -161,7 +161,7 @@ export class ManualReader {
     if (url.origin !== API) throw new SyncError("Recurso inválido.");
     url.search = new URLSearchParams(params).toString();
     // The billing API documents a literal comma-separated list. Only unescape validated digits/commas here.
-    if(path==="/billing/integration/group/ML/order/details"&&/^\d+(,\d+)*$/.test(params.order_ids??"")){
+    if(path.startsWith("/billing/integration/")&&/^\d+(,\d+)*$/.test(params.order_ids??"")){
       url.searchParams.delete("order_ids");
       url.search+=(url.search?"&":"?")+"order_ids="+params.order_ids;
     }
@@ -174,13 +174,17 @@ export class ManualReader {
       response = await fetch(url, {method:form?"POST":"GET",headers,body:form,cache:"no-store",redirect:"error",
         signal:AbortSignal.timeout(Math.max(1,Math.min(12000,this.deadline-Date.now())))});
     } catch { throw new SyncError("Mercado Livre demorou a responder ou a conexão falhou."); }
-    if (response.status === 429) throw new SyncError("Limite de consultas do Mercado Livre (429). Aguarde antes de tentar novamente.");
+    if (response.status === 429) {
+      const retry=response.headers.get("Retry-After"),seconds=retry&&/^\d{1,7}$/.test(retry)?Number(retry):null;
+      const delay=seconds===null?"":(" Aguarde pelo menos "+Math.ceil(seconds/60)+" minuto(s), conforme o retorno da API.");
+      throw new SyncError("Limite de consultas do Mercado Livre (429)."+(delay||" Aguarde antes de tentar novamente."));
+    }
     if (response.status === 401) throw new SyncError("Acesso expirado ou revogado (401). Autorize a conta novamente.");
     if (response.status === 403) {
       const code=await forbiddenCode(response);
       throw new SyncError(resourceName(path)+": acesso negado (403) pelo Mercado Livre. Código: "+(code??"não informado")+". Escopos básicos do token: "+this.scopeSummary+". Revise as permissões no DevCenter.");
     }
-    if(response.status===400&&path==="/billing/integration/group/ML/order/details") throw new SyncError("Financeiro: HTTP 400 ("+await financialBadRequest(response)+").");
+    if(response.status===400&&path.startsWith("/billing/integration/")) throw new SyncError("Financeiro: HTTP 400 ("+await financialBadRequest(response)+").");
     if(response.status===400&&path.includes("/replenishment")) throw new SyncError("Estoque Full: HTTP 400 ("+await fullBadRequest(response)+"). Confira o recurso e os parâmetros. Dados anteriores preservados.");
     const fullPartialAllowed=!!fullMeta&&!form&&/^\/marketplace\/fbm\/(?:sellers\/\d+\/user-products|user-products\/(?:MLBU|U)\d{1,10})\/replenishment$/.test(path);
     if(fullMeta){fullMeta.status=response.status;fullMeta.missing=(response.headers.get("X-Content-Missing")??"").split(",").map(s=>s.trim()).filter(Boolean);}
@@ -378,9 +382,11 @@ export class ManualReader {
       }
     return rows;
   }
-  async diagnosticFinancialGet(orderIds:string[],includeSeller=false) {
-    if(!orderIds.length||orderIds.length>30||new Set(orderIds).size!==orderIds.length||orderIds.some(v=>!/^\d{1,20}$/.test(v))) throw new SyncError("Lote financeiro inválido.");
-    return this.request("/billing/integration/group/ML/order/details",{order_ids:orderIds.join(","),...(includeSeller?{seller_id:id(this.connection.seller_id)}:{})});
+  async diagnosticFinancialPeriod(day:string,orderIds:string[]) {
+    closedDate(day);
+    if(!orderIds.length||orderIds.length>30||new Set(orderIds).size!==orderIds.length||orderIds.some(v=>!/^\d{1,20}$/.test(v))) throw new SyncError("Amostra financeira inválida.");
+    const key=day.slice(0,7)+"-01";
+    return this.request("/billing/integration/periods/key/"+key+"/group/ML/details",{document_type:"BILL",order_ids:orderIds.join(","),limit:"150",from_id:"0",sort_by:"ID",order_by:"ASC"});
   }
   async diagnosticAdsGet(path:string,params:Record<string,string>={}) {
     if(path==="/advertising/advertisers") return this.request(path,{product_id:"PADS"},"1");
