@@ -8,14 +8,15 @@ import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, Ref
 const CATEGORIES = [
   {key:"vendas",name:"Vendas",detail:"Pedidos de dias encerrados ainda não coletados (sem dados pessoais)."},
   {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status e identificação dos anúncios."},
-  {key:"publicidade",name:"Publicidade",detail:"Métricas diárias Product Ads de datas encerradas ainda não coletadas."},
+  {key:"publicidade",name:"Publicidade",detail:"Métricas Product Ads por MLB dos dias encerrados ainda sem dados."},
   {key:"full",name:"Estoque Full",detail:"Planejamento de reposição e estoque informado por esse recurso Full."}
 ] as const;
 type Category=(typeof CATEGORIES)[number]["key"];
 type Slot="penkal"|"saopaulo";
 type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null;warning?:string|null;full_summary?:{linked:number;planning_count:number;physical_count:number;planning_total:number|null;physical_total:number|null;available:number|null;unavailable:number|null}|null};
 type PendingEmpty={id:string;category:Category;data_day:string|null;created_at:string};
-type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[]};
+type AdsRun={day:string;status:string;published_count:number;unlinked_count:number;requests:number;error_message:string|null;updated_at:string};
+type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[];ads_mlb?:AdsRun[]};
 type Result={category:Category;message:string;ok:boolean;warning?:boolean};
 type SalesPeriod={mode:"yesterday"|"custom";from:string;to:string};
 function yesterday(){
@@ -41,6 +42,7 @@ export default function IntegrationPage(){
   const [error,setError]=useState("");
   const [running,setRunning]=useState<{slot:Slot;category:Category;step:number;total:number}|null>(null);
   const [results,setResults]=useState<Record<string,Result[]>>({});
+  const [adsProgress,setAdsProgress]=useState("");
   const [resolving,setResolving]=useState<string|null>(null);
   const inFlight=useRef(false);
   const mounted=useRef(false);
@@ -56,6 +58,37 @@ export default function IntegrationPage(){
   },[]);
   // Status is read from the local database only. This never calls Mercado Livre.
   useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
+  async function syncAds(slot:Slot):Promise<Result>{
+    const call=async(body:Record<string,unknown>)=>{
+      const r=await fetch("/api/mercadolivre/ads-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,...body})});
+      const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error??"Falha na publicidade.");return d;
+    };
+    let days=0,rows=0,requests=0,unlinked=0,empties=0;
+    try{
+      const plan=await call({action:"plan"});
+      if(!plan.days.length)return {category:"publicidade",ok:true,message:"Dias encerrados já cobertos pela API ou planilhas · 0 consultas."};
+      for(const day of plan.days as string[]){
+        if(!mounted.current)break;
+        setAdsProgress(day.split("-").reverse().join("/")+" · Preparando grupos...");
+        let data=await call({action:"start",day});
+        while(data.status==="pending"&&mounted.current){
+          setAdsProgress(day.split("-").reverse().join("/")+" · "+data.cursor+"/"+data.total+" grupos · "+data.requests+" consultas");
+          data=await call({action:"step",day,id:data.id});
+        }
+        if(!mounted.current)break;
+        if(data.status==="empty"){
+          if(window.confirm("Publicidade de "+day.split("-").reverse().join("/")+" retornou sem atividade. Você conferiu no Mercado Livre e confirma que realmente não há dados?")){
+            data=await call({action:"confirm",day,id:data.id});
+          }else{await call({action:"retry",day,id:data.id});empties++;continue;}
+        }
+        if(data.status==="complete"){days++;rows+=Number(data.count??0);requests+=Number(data.requests??0);unlinked+=Number(data.unlinked??0);}
+        else if(data.status!=="preserved")throw new Error("Resultado da publicidade não confirmado.");
+      }
+      const remaining=await call({action:"plan"});
+      return {category:"publicidade",ok:empties===0,warning:empties>0||unlinked>0||remaining.pending>0,message:days+" dia(s) publicado(s) · "+rows+" registros · "+requests+" consultas"+(unlinked?" · "+unlinked+" registro(s) sem vínculo ao SKU; mantidos no total de publicidade.":"")+(empties?" · "+empties+" data(s) vazia(s) aguardando confirmação.":"")+(remaining.pending?" · "+remaining.pending+" data(s) pendente(s).":" · Atualizado até ontem.")};
+    }catch(e){return {category:"publicidade",ok:false,message:(e instanceof Error?e.message:"Falha na coleta de publicidade.")+(days?" · "+days+" dia(s) publicados e preservados.":"")};}
+    finally{setAdsProgress("");}
+  }
   async function sync(slot:Slot,categories:Category[]){
     if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot])))return;
     const salesPeriod=salesPeriods[slot];
@@ -68,6 +101,7 @@ export default function IntegrationPage(){
         const category=categories[i];
         setRunning({slot,category,step:i+1,total:categories.length});
         try{
+          if(category==="publicidade"){const result=await syncAds(slot);output.push(result);setResults(p=>({...p,[slot]:[...output]}));if(!result.ok&&!result.warning)break;continue;}
           const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,category,...(category==="vendas"&&salesPeriod.mode==="custom"?{from:salesPeriod.from,to:salesPeriod.to}:{})})});
           const data=await r.json();
           if(!r.ok||!data.ok) {
@@ -127,8 +161,8 @@ export default function IntegrationPage(){
       </div>
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
-        <div><p className="font-medium text-sm">Coleta inicial para validação</p>
-          <p className="text-muted-foreground text-sm">Os dados ficam separados dos relatórios atuais. Vendas: escolha o período. Publicidade: primeira coleta começa sete dias antes de hoje. Cada clique processa até sete datas pendentes, somente dias encerrados ainda não coletados. Hoje fica sempre de fora. Produtos e Full consultam a situação atual. Limites por execução: 180 consultas e 90 segundos; dias concluídos permanecem salvos mesmo se um dia posterior falhar. Uma resposta sem registros fica aguardando confirmação e não é considerada concluída.</p></div>
+        <div><p className="font-medium text-sm">Sincronização e preservação do histórico</p>
+          <p className="text-muted-foreground text-sm">Vendas: escolha o período. Publicidade por MLB alimenta os relatórios diretamente, em lotes, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
@@ -155,13 +189,15 @@ export default function IntegrationPage(){
                 </button>
               </div>
             </div>
-            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão.</div>}
+            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão. {running.category==="publicidade"&&adsProgress}</div>}
             {account?.busy&&!running&&<div className="border-b px-5 py-3 text-amber-700 text-sm">A conta tem uma execução ativa. Clique em Atualizar status para consultar o resultado.</div>}
             <div className="divide-y">
               {CATEGORIES.map(category=>{
-                const history=account?.history.find(h=>h.category===category.key);
+                const history=category.key==="publicidade"?undefined:account?.history.find(h=>h.category===category.key);
+                const adsRun=account?.ads_mlb?.find(r=>r.status==="complete");
+                const adsLatest=account?.ads_mlb?.[0];
                 const current=results[slot]?.find(r=>r.category===category.key);
-                const empties=(account?.empty_pending??[]).filter(e=>e.category===category.key);
+                const empties=category.key==="publicidade"?[]:(account?.empty_pending??[]).filter(e=>e.category===category.key);
                 return <div key={category.key} className="grid gap-3 p-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center">
                   <div><p className="font-medium">{category.name}</p><p className="mt-1 text-muted-foreground text-xs">{category.detail}</p>
                     {category.key==="vendas"&&<div className="mt-3 space-y-2">
@@ -174,7 +210,7 @@ export default function IntegrationPage(){
                     </div>}
                   </div>
                   <div className="space-y-1 text-xs">
-                    <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(history?.last_success_at)}</span></p>
+                    <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(category.key==="publicidade"?adsRun?.updated_at:history?.last_success_at)}</span></p>
                     {history?.last_success_at&&<p className="text-muted-foreground">{history.record_count.toLocaleString("pt-BR")} registros {history.period_from&&history.period_to?"· "+history.period_from+" a "+history.period_to:""}</p>}
                     {category.key==="full"&&history?.full_summary&&<div className="space-y-1 text-muted-foreground">
                       <p>Planejamento: {history.full_summary.planning_total===null?"indisponível":history.full_summary.planning_total.toLocaleString("pt-BR")+" un."} · {history.full_summary.planning_count}/{history.full_summary.linked} inventários</p>
@@ -184,8 +220,12 @@ export default function IntegrationPage(){
                     </div>}
                     {category.key==="vendas"&&<p className="text-muted-foreground">{history?.completed_days??0} dias salvos no histórico · Hoje excluído</p>}
                     {category.key==="publicidade"&&<p className="text-muted-foreground">
-                      {history?.completed_days??0} dias concluídos · {history?.pending_days??7} pendentes · Hoje excluído
+                      {adsRun?adsRun.day.split("-").reverse().join("/")+" · "+adsRun.published_count+" registros · "+adsRun.requests+" consultas":"Histórico de planilhas e campanhas preservado"} · Hoje excluído
                     </p>}
+                    {category.key==="publicidade"&&adsLatest?.status==="error"&&!current&&<p className="text-destructive">{adsLatest.error_message}</p>}
+                    {category.key==="publicidade"&&adsLatest?.status==="empty"&&!current&&<p className="text-amber-700">Data sem atividade aguardando confirmação. Clique em Sincronizar.</p>}
+                    {category.key==="publicidade"&&adsLatest?.status==="pending"&&!current&&<p className="text-muted-foreground">Coleta pendente. Clique em Sincronizar para retomar.</p>}
+                    {category.key==="publicidade"&&!!adsRun?.unlinked_count&&<p className="text-amber-700">{adsRun.unlinked_count} registro(s) sem vínculo ao SKU no último dia.</p>}
                     {history?.status==="error"&&!current&&empties.length===0&&<p role="alert" className="flex items-start gap-1 text-destructive"><AlertCircle className="size-4 shrink-0"/>{history.error_message}</p>}
                     {history?.warning&&!current&&<p role="alert" className="flex items-start gap-1 text-amber-700 dark:text-amber-400"><AlertCircle className="size-4 shrink-0"/>{history.warning}</p>}
                     {history?.status==="running"&&!current&&<p className="text-muted-foreground">Em execução</p>}

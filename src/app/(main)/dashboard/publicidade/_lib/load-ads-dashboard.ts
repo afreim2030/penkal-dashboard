@@ -20,7 +20,7 @@ export interface AdsRankRow {
 
 export interface AdsDashboardData {
   period: { start: string; end: string } | null;
-  coverage?: { apiDays: number; sheetDays: number; requestedDays: number };
+  coverage?: { apiDays: number; sheetDays: number; detailDays?: number; requestedDays: number };
   summary: {
     investment: number;
     revenue: number;

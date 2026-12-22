@@ -21,9 +21,12 @@ export interface ProductDashboardRow {
   visits7: number | null;
   performanceSales7: number | null;
   conversion7: number | null;
+  adsInvestment7?: number|null;
+  adsRevenue7?: number|null;
 }
 
 export interface ProductsDashboardData {
+  adsCoverage?: {days:number;unlinkedInvestment:number} | null;
   asOf: {
     salesDate: string | null;
     salesDaysAvailable: number;
@@ -50,6 +53,11 @@ export const loadProductsDashboard = cache(async (): Promise<ProductsDashboardDa
   if (!data || typeof data !== "object") return null;
 
   const dashboard = data as ProductsDashboardData;
+  const {data:ads,error:adsError}=await supabase.rpc("get_meli_product_ads_7d");
+  const adContext=ads as {days:number;unlinkedInvestment:number;rows:Array<{sku:string;investment:number;revenue:number}>}|null;
+  const adBySku=new Map((!adsError?adContext?.rows??[]:[]).map(r=>[r.sku,r]));
+  dashboard.adsCoverage=!adsError&&adContext?{days:adContext.days,unlinkedInvestment:adContext.unlinkedInvestment}:null;
+  dashboard.products=dashboard.products.map(p=>({...p,adsInvestment7:adBySku.get(p.sku)?.investment??null,adsRevenue7:adBySku.get(p.sku)?.revenue??null}));
   const { data: snapshots, error: snapshotsError } = await supabase
     .from("full_inventory_snapshots")
     .select("product_id, quantity_full, sales_30d, snapshot_at")

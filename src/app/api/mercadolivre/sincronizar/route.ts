@@ -49,20 +49,22 @@ export async function GET() {
     if(!admin) return json({error:"Integração não configurada."},503);
     const ids=auth.accounts.map(a=>a.id);
     if(!ids.length) return json({accounts:[]});
-    const [connections,history,locks,emptyPending,fullSnapshots]=await Promise.all([
+    const [connections,history,locks,emptyPending,fullSnapshots,adsRuns]=await Promise.all([
       admin.from("mercado_livre_connections").select("account_id,seller_nickname").in("account_id",ids),
       admin.from("mercado_livre_manual_syncs").select("account_id,category,status,last_attempt_at,last_success_at,error_message,record_count,request_count,period_from,period_to,coverage_start,completed_days").in("account_id",ids),
       admin.from("mercado_livre_manual_locks").select("account_id,category,expires_at").in("account_id",ids),
       admin.from("mercado_livre_manual_empty_pending").select("id,account_id,category,data_day,created_at").in("account_id",ids).order("created_at",{ascending:true}),
-      admin.from("mercado_livre_manual_syncs").select("account_id,snapshot").eq("category","full").in("account_id",ids)
+      admin.from("mercado_livre_manual_syncs").select("account_id,snapshot").eq("category","full").in("account_id",ids),
+      admin.from("mercado_livre_ads_mlb_runs").select("account_id,day,status,published_count,unlinked_count,requests,error_message,updated_at").in("account_id",ids).order("day",{ascending:false}).limit(180)
     ]);
-    if(connections.error||history.error||locks.error||emptyPending.error) return json({error:"Não foi possível carregar os registros locais."},503);
+    if(connections.error||history.error||locks.error||emptyPending.error||adsRuns.error) return json({error:"Não foi possível carregar os registros locais."},503);
     return json({accounts:auth.accounts.map(a=>{
       const connection=connections.data.find(c=>c.account_id===a.id);
       const lock=locks.data.find(l=>l.account_id===a.id && Date.parse(l.expires_at)>Date.now());
       return {id:a.id,name:a.name,slot:belongsToSlot(a.name,"penkal")?"penkal":"saopaulo",
         connected:!!connection,nickname:connection?.seller_nickname??null,busy:!!lock,
         empty_pending:emptyPending.data.filter(e=>e.account_id===a.id),
+        ads_mlb:adsRuns.data.filter(e=>e.account_id===a.id),
         history:history.data.filter(h=>h.account_id===a.id).map(h=>{
           const closed=h.category==="vendas"||h.category==="publicidade";
           const days=h.coverage_start?Math.max(0,Math.floor((Date.parse(lastClosedDay())-Date.parse(h.coverage_start))/86400000)+1-(h.completed_days??0)):7;

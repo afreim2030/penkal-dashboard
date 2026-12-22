@@ -63,7 +63,7 @@ export async function POST(req:NextRequest){
   if(cursor<groups.length)return json({...common,status:"pending",issueCount:issues.length});
   const sheet:Record<string,unknown>[]=[];let expected:number|null=null;
   for(let offset=0;;offset+=500){
-   const {data,error,count}=await client.from("ad_metrics").select("id,mlb_raw,campaign_name,investment,revenue,impressions,clicks,direct_sales,indirect_sales",{count:"exact"}).eq("account_id",accountId).eq("period_start",day).eq("period_end",day).order("id").range(offset,offset+499);
+   const {data,error,count}=await client.from("ad_metrics").select("id,mlb_raw,campaign_name,investment,revenue,impressions,clicks,direct_sales,indirect_sales",{count:"exact"}).eq("account_id",accountId).eq("period_start",day).eq("period_end",day).neq("source_file","API Mercado Livre Product Ads").order("id").range(offset,offset+499);
    if(error)throw new SyncError("Não foi possível ler a planilha da conta selecionada ("+(error.code??"erro") +").");
    if(count===null||count>10000||(expected!==null&&count!==expected))throw new SyncError("Planilha não pôde ser integralmente conferida: contagem ausente ou divergente.");
    expected=count;sheet.push(...(data??[]));if(sheet.length===count)break;if(!data?.length||sheet.length>count)throw new SyncError("Paginação da planilha inconsistente.");

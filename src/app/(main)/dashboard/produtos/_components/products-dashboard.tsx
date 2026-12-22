@@ -203,7 +203,8 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
               Somente com estoque FULL ({integer.format(data.summary.withFullStock)})
             </button>
           </div>
-          <Table>
+          <p className="mb-2 text-xs text-muted-foreground">{data.adsCoverage ? `Publicidade por SKU: ${data.adsCoverage.days}/7 dias encerrados com dados.${data.adsCoverage.unlinkedInvestment>0?" Gasto sem vínculo: "+currency.format(data.adsCoverage.unlinkedInvestment)+".":""}`:"Publicidade por SKU indisponível."} Valores ausentes não são presumidos como zero.</p>
+            <Table>
             <TableHeader>
               <TableRow>
                 <TableHead className="w-24">SKU</TableHead>
@@ -212,6 +213,8 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
                 <SortHeader label="FULL (planilha)" value="fullStock" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Vendidas" value="units" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Faturamento" value="revenue" active={sort} direction={direction} onChange={changeSort} />
+                <TableHead className="text-right">Ads gasto 7d</TableHead>
+                <TableHead className="text-right">Receita Ads 7d</TableHead>
                 <SortHeader label="Visitas 7d" value="visits" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Conversão" value="conversion" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Sem vender" value="daysWithoutSale" active={sort} direction={direction} onChange={changeSort} />
@@ -222,7 +225,7 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
             <TableBody>
               {sortedProducts.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={12} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={14} className="py-8 text-center text-muted-foreground">
                     Nenhum produto com estoque FULL na planilha de referência.
                   </TableCell>
                 </TableRow>
@@ -243,6 +246,8 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
                   <TableCell className="text-right font-medium tabular-nums">{integer.format(row.fullStock)}</TableCell>
                   <TableCell className="text-right tabular-nums">{integer.format(row.unitsPeriod)}</TableCell>
                   <TableCell className="text-right tabular-nums">{currency.format(row.revenuePeriod)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.adsInvestment7==null?"—":currency.format(row.adsInvestment7)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.adsRevenue7==null?"—":currency.format(row.adsRevenue7)}</TableCell>
                   <TableCell className="text-right tabular-nums">
                     {row.visits7 === null ? "—" : integer.format(row.visits7)}
                   </TableCell>
