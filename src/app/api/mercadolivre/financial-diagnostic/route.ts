@@ -49,9 +49,9 @@ export async function POST(req:NextRequest){
   const reader=new ManualReader(conn as Connection);await reader.authorize();
   // One request only after manual click; no automatic retries, pagination or second endpoint.
   const sample=ids.slice(0,30) as string[];
-  const raw=await reader.diagnosticFinancialPeriod(day,sample);
+  const monthlyPayload=await reader.diagnosticFinancialPeriod(day,sample);
   let parsed:ReturnType<typeof parseMonthlyBilling>;
-  try{parsed=parseMonthlyBilling(raw,sample);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
+  try{parsed=parseMonthlyBilling(monthlyPayload,sample);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
   const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Uma consulta de faturamento; notas de crédito e demais páginas não foram solicitadas.",...parsed.issues];
   return json({ok:true,day,requests:reader.calls,batches,sampleCount:sample.length,periodRows:parsed.received,periodTotal:parsed.total,report:compareFinancial(snapshot,parsed.bills,sheet)});
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}
