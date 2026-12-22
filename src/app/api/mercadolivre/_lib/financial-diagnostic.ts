@@ -89,3 +89,38 @@ export function compareFinancial(snapshot:unknown[],bills:Bill[],sheet:Row[]|nul
  const compareGroups=[...groups.values()].map(g=>({...g,skus:[...g.skus],difference:g.apiFee===null||g.sheetFee===null?null:g.apiFee-g.sheetFee}));
  return {orders:orderMap.size,returned:bills.length,missing,issues,feeCoverage:{net:netCount,gross:grossCount,rebate:rebateCount},api:{fee:netCount?feesNet:null,feeGross:grossCount?feesGross:null,rebates:rebateCount?feesRebate:null,freight:freightCount?freight:null},sheet:sheetTotals,sheetRows:sheet?.length??0,selectedSheetRows,unmatchedSheet,unmatchedGroups,chargeTypes:subtypes,uniqueCharges:unique.size,groups:compareGroups,financialValidated:false};
 }
+
+// One page of monthly BILL provisions: convert the documented flat details to
+// the existing sanitized per-order comparison without summing repeated fee fields.
+export function parseMonthlyBilling(payload:unknown,requested:string[]){
+ const p=object(payload);
+ if(!Array.isArray(p.results))throw new Error("O relatório mensal não retornou a lista results documentada.");
+ if(p.results.length>150)throw new Error("Relatório mensal excedeu o limite de página solicitado.");
+ const hits=new Map<string,{fee:Row|null;conflict:boolean;details:Row[]}>();
+ let unmatched=0;
+ for(const value of p.results){
+  const detail=object(value);
+  const sales=list(detail.sales_info).map(object);
+  const matched=sales.filter(s=>requested.includes(identifier(s.order_id)??""));
+  if(!matched.length){unmatched++;continue;}
+  for(const sale of matched){
+   const id=identifier(sale.order_id)!;
+   const g=hits.get(id)??{fee:null,conflict:false,details:[]};
+   const fee=object(sale.sale_fee);
+   if(cents(fee.net)!==null){
+    const current={net:fee.net,gross:fee.gross??null,rebate:fee.rebate??null,discount:fee.discount??null};
+    if(g.fee&&JSON.stringify(g.fee)!==JSON.stringify(current))g.conflict=true;
+    else g.fee=current;
+   }
+   g.details.push(detail);hits.set(id,g);
+  }
+ }
+ const rows=[...hits.entries()].map(([order_id,g])=>({order_id,sale_fee:g.conflict?null:g.fee,details:g.details}));
+ const bills=parseBilling({offset:0,total:rows.length,limit:150,results:rows},requested);
+ const total=typeof p.total==="number"&&Number.isSafeInteger(p.total)&&p.total>=0?p.total:null;
+ const issues:string[]=[];
+ if(total===null||total!==p.results.length||p.results.length===150)issues.push("A consulta trouxe apenas a primeira página; cobertura mensal não confirmada.");
+ if(unmatched)issues.push(unmatched+" detalhe(s) sem vínculo com a amostra, ignorado(s).");
+ if([...hits.values()].some(g=>g.conflict))issues.push("Valores de tarifa conflitantes para pelo menos um pedido; tarifa correspondente omitida.");
+ return {bills,issues,received:p.results.length,total};
+}

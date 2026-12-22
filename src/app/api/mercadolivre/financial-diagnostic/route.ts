@@ -3,7 +3,7 @@ import type {NextRequest} from "next/server";
 import {createClient} from "@/lib/supabase/server";
 import {belongsToSlot,getAdminClient,json,type AccountSlot} from "../_lib/integration";
 import {ManualReader,SyncError,lastClosedDay,type Connection} from "../_lib/manual-reader";
-import {object,identifier,parseBilling,compareFinancial,type Bill} from "../_lib/financial-diagnostic";
+import {object,identifier,parseMonthlyBilling,compareFinancial} from "../_lib/financial-diagnostic";
 export const runtime="nodejs";
 export const maxDuration=120;
 export const dynamic="force-dynamic";
@@ -47,36 +47,13 @@ export async function POST(req:NextRequest){
    }
   }
   const reader=new ManualReader(conn as Connection);await reader.authorize();
-  const bills:Bill[]=[];const batches:string[]=[];let includeSeller=false;
-  for(let offset=0;offset<ids.length;offset+=30){
-   const batch=ids.slice(offset,offset+30) as string[];
-   try{
-    let raw:unknown;
-    try{raw=await reader.diagnosticFinancialGet(batch,includeSeller);}
-    catch(e){
-     if(offset===0&&e instanceof SyncError&&e.message.includes("HTTP 400")&&e.message.includes("seller_id")&&e.message.includes("obrigatório/ausente")){
-      includeSeller=true;raw=await reader.diagnosticFinancialGet(batch,true);
-     }else throw e;
-    }
-    bills.push(...parseBilling(raw,batch));
-   }catch(e){
-    if(e instanceof SyncError){
-     if(!e.message.includes("HTTP 400")||offset!==0||batch.length===1)throw e;
-     // One documented single-order request distinguishes rejected batches from unavailable resource.
-     try{
-      const single=await reader.diagnosticFinancialGet(batch.slice(0,1),includeSeller);
-      bills.push(...parseBilling(single,batch.slice(0,1)));
-      batches.push("Consulta em lote rejeitada: "+e.message+" Consulta individual de controle aceita; diagnóstico parcial, sem consultar os demais pedidos.");
-     }catch(probe){
-      const reason=probe instanceof SyncError?probe.message:"Formato do retorno individual não reconhecido.";
-      throw new SyncError("Lote de "+batch.length+" pedidos: "+e.message+" Controle de 1 pedido: "+reason+" Nenhum relatório alterado.");
-     }
-     break;
-    }
-    batches.push("Lote "+(offset/30+1)+": "+(e instanceof Error?e.message:"Resposta financeira não reconhecida."));break;
-   }
-  }
-  return json({ok:true,day,requests:reader.calls,batches,report:compareFinancial(snapshot,bills,sheet)});
+  // One request only after manual click; no automatic retries, pagination or second endpoint.
+  const sample=ids.slice(0,30) as string[];
+  const monthlyPayload=await reader.diagnosticFinancialPeriod(day,sample);
+  let parsed:ReturnType<typeof parseMonthlyBilling>;
+  try{parsed=parseMonthlyBilling(monthlyPayload,sample);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
+  const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Uma consulta de faturamento; notas de crédito e demais páginas não foram solicitadas.",...parsed.issues];
+  return json({ok:true,day,requests:reader.calls,batches,sampleCount:sample.length,periodRows:parsed.received,periodTotal:parsed.total,report:compareFinancial(snapshot,parsed.bills,sheet)});
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}
  finally{if(lock&&accountId)await db.from("mercado_livre_manual_locks").delete().eq("account_id",accountId).eq("run_id",lock);}
 }
