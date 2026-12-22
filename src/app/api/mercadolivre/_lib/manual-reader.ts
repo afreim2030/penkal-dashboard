@@ -537,10 +537,14 @@ export class ManualReader {
         // restricted stock, so its difference from available is NOT inbound.
         pending_inbound:null});
       const diagnosticIndex=this.fullDiagnostic.inventories.findIndex(v=>v.user_product_id===up);
-      this.fullDiagnostic.inventories[diagnosticIndex]={inventory_id:inventory,user_product_id:up,seller_sku:identifiers.seller_sku??null,planning_total:planningTotal,physical_total:inventoryStock?.total??null,available_quantity:inventoryStock?.available_quantity??null,not_available_quantity:inventoryStock?.not_available_quantity??null,missing_fields:[...missing]};
+      this.fullDiagnostic.inventories[diagnosticIndex]={inventory_id:inventory,user_product_id:up,seller_sku:identifiers.seller_sku??null,planning_total:planningTotal,physical_total:inventoryStock?.total??null,available_quantity:inventoryStock?.available_quantity??null,not_available_quantity:inventoryStock?.not_available_quantity??null,not_available_detail:inventoryStock?.not_available_detail??null,missing_fields:[...missing]};
     }
     this.fullDiagnostic.inventory_completed=true;
-    if(unresolved.length)throw new SyncError("Estoque Full: diagnóstico concluído — "+rows.length+" inventários identificados; "+unresolved.length+" produtos sem resposta individual. Resultado ainda não validado; estoque anterior preservado.");
+    // The owner reviewed this specific recurring inconsistency on the Penkal
+    // account. Never treat a 404 as zero, and never waive any new UP or error.
+    const known=(p:{up:string;reason:string})=>this.connection.account_id==="5ec7156d-4899-4e99-bd79-e9ff7056c522"&&seller==="1102986048"&&p.up==="MLBU2720696206"&&p.reason==="HTTP 404";
+    if(unresolved.some(p=>!known(p)))throw new SyncError("Estoque Full: diagnóstico concluído — "+rows.length+" inventários identificados; "+unresolved.length+" produtos sem resposta individual. Resultado ainda não validado; estoque anterior preservado.");
+    if(unresolved.length&&rows.length)rows[0]={...rows[0],full_known_unresolved:unresolved};
     return rows;
   }
   async collect(category:Category, day?:string) {

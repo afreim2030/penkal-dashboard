@@ -33,7 +33,12 @@ function fullWarning(rows:unknown):string|null {
   if(!Array.isArray(rows))return null;
   const incomplete=rows.filter(r=>r&&typeof r==="object"&&Array.isArray(r.missing_fields)&&r.missing_fields.length>0).length;
   const fallback=rows.filter(r=>r&&typeof r==="object"&&r.stock_source==="inventory").length;
-  return incomplete?incomplete+" produto(s) com dados complementares indisponíveis; campos ausentes não são zero."+(fallback?" Estoque físico de "+fallback+" conferido, mas total de planejamento indisponível.":""):null;
+  const known=rows.flatMap(r=>r&&typeof r==="object"&&Array.isArray(r.full_known_unresolved)?r.full_known_unresolved:[]);
+  const notes:string[]=[];
+  if(known.length)notes.push("Pendência conhecida no Mercado Livre: "+known.length+" produto(s) sem retorno (HTTP 404), não contabilizado(s). Não equivale a estoque zero.");
+  if(incomplete)notes.push(incomplete+" produto(s) com dados complementares indisponíveis; campos ausentes não são zero.");
+  if(fallback)notes.push("Estoque físico de "+fallback+" conferido, mas total de planejamento indisponível.");
+  return notes.length?notes.join(" "):null;
 }
 
 export async function GET() {
@@ -178,14 +183,23 @@ export async function POST(request:NextRequest) {
         }
       }
     } catch(e) { message=e instanceof SyncError?e.message:"Falha inesperada na coleta. Os dados anteriores foram preservados."; }
-    if(category==="full"&&!result&&reader.fullDiagnostic){
+    // Never waive a known 404 if the previous successful snapshot contained
+    // that UP with an inventory: it may have real stock that must be preserved.
+    if(category==="full"&&result&&reader.fullDiagnostic?.unresolved.length){
+      const {data:prior,error:priorError}=await admin.from("mercado_livre_manual_syncs").select("snapshot").eq("account_id",account.id).eq("category","full").maybeSingle();
+      const omitted=new Set(reader.fullDiagnostic.unresolved.map(p=>p.up));
+      if(priorError||(Array.isArray(prior?.snapshot)&&prior.snapshot.some(r=>omitted.has(r?.identifiers?.user_product_id)))){
+        result=null;message="Estoque Full: inventário anterior não recuperado ou não conferido. Estoque anterior preservado.";
+      }
+    }
+    if(category==="full"&&reader.fullDiagnostic){
       const diagnostic=reader.fullDiagnostic;
       const {error:diagnosticError}=await admin.from("mercado_livre_full_diagnostics").upsert({
         account_id:account.id,run_id:run,created_at:new Date().toISOString(),listed_count:diagnostic.listed,
         unresolved:diagnostic.unresolved,inventories:diagnostic.inventories,inventory_completed:diagnostic.inventory_completed,
         request_count:reader.calls
       },{onConflict:"account_id"});
-      if(diagnosticError)message=(message??"Falha no Full.")+" Não foi possível salvar o diagnóstico.";
+      if(diagnosticError){result=null;message=(message??"Falha no Full.")+" Não foi possível salvar o diagnóstico. Estoque anterior preservado.";}
     }
     const {data:completed,error:saveError}=await admin.rpc("finish_mercado_livre_manual_sync",{
       p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run,p_ok:!!result,p_error:message,
