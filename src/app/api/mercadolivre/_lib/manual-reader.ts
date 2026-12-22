@@ -383,29 +383,62 @@ export class ManualReader {
           // Accept that only when pagination independently proves it empty.
           const rawResults=p.results==null&&offset===total?[]:p.results;
           if(!Array.isArray(rawResults)||!Array.isArray(rawWarnings))continue;
-          const list=rawResults;
-          const warnings=new Map<string,Set<string>>();
+          const list=[...rawResults];
+          const pageIds=list.map(v=>id(obj(obj(v).identifiers).user_product_id));
+          const validUp=(v:unknown):v is string=>typeof v==="string"&&/^(?:MLBU|U)\d{1,10}$/.test(v);
+          if(pageIds.some(up=>!validUp(up)))throw new SyncError("Estoque Full: identificador inválido na página "+offset+".");
+          const expected=Math.min(requestedLimit,Math.max(0,total-offset));
+          const totalChanged=expectedTotal!==undefined&&total!==expectedTotal;
+          const duplicate=(ids:string[])=>new Set(ids).size!==ids.length||ids.some(up=>seen.has(up));
+          if(totalChanged||duplicate(pageIds)||offset>total||list.length>expected){lastIssue+=", total ou IDs divergentes";continue;}
+          const warnings=new Map<string,Set<string>>(),recover=new Set<string>(),reported=new Set<string>();
           let malformed=false;
           for(const w of rawWarnings){
             if(!w||typeof w!=="object"||Array.isArray(w)){malformed=true;break;}
             const warning=w as RecordData;
+            const nested=warning.identifiers&&typeof warning.identifiers==="object"&&!Array.isArray(warning.identifiers)?warning.identifiers as RecordData:null;
+            const candidates=[warning.user_product_id,nested?.user_product_id,warning.product_id,warning.id].filter(validUp);
+            const unique=[...new Set(candidates)],up=unique.length===1?unique[0]:null;
             const rawMissing=warning.content_missing;
             const missing=Array.isArray(rawMissing)?rawMissing:typeof rawMissing==="string"?rawMissing.split(",").map(m=>m.trim()).filter(Boolean):[];
-            if(typeof warning.user_product_id!=="string"||!(/^(?:MLBU|U)\d{1,10}$/.test(warning.user_product_id))||warning.code!=="partial_content"||warnings.has(warning.user_product_id)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m))){
-              lastIssue+=", content_missing "+shape(rawMissing);malformed=true;break;
+            const safeCode=typeof warning.code==="string"&&/^[a-zA-Z0-9_-]{1,45}$/.test(warning.code)?warning.code:"ausente/inválido";
+            const keys=["user_product_id","code","content_missing","error","message","status","cause","id","product_id","identifiers"].filter(k=>Object.hasOwn(warning,k)).join(",");
+            if(!validUp(up)||reported.has(up)){
+              lastIssue+=", aviso código "+safeCode+", campos "+keys+", UP "+(validUp(up)?"repetido":"ausente/inválido");
+              malformed=true;break;
             }
-            warnings.set(warning.user_product_id,new Set(missing as string[]));
+            reported.add(up);
+            if(pageIds.includes(up)&&warning.code==="partial_content"&&missing.length&&missing.every(m=>typeof m==="string"&&allowed.has(m))){
+              warnings.set(up,new Set(missing as string[]));
+            }else{
+              // The real API may omit a whole member of results and return
+              // only a warning for its UP. Recover that member by the official
+              // single-product endpoint; never count the warning as stock.
+              recover.add(up);
+              lastIssue+=", UP "+up+", aviso "+safeCode;
+            }
           }
-          if(malformed||(meta.status===206)!==(warnings.size>0))continue;
-          const pageIds=list.map(v=>id(obj(obj(v).identifiers).user_product_id));
-          if(pageIds.some(up=>!/^(?:MLBU|U)\d{1,10}$/.test(up)))throw new SyncError("Estoque Full: identificador inválido na página "+offset+".");
-          const duplicated=new Set(pageIds).size!==pageIds.length||pageIds.some(up=>seen.has(up));
-          const expected=Math.min(requestedLimit,Math.max(0,total-offset));
-          const totalChanged=expectedTotal!==undefined&&total!==expectedTotal;
-          lastIssue+=", recebidos "+list.length+", esperados "+expected+(duplicated?", IDs repetidos":"");
-          if(totalChanged||duplicated||offset>total||list.length>expected||(list.length===0&&offset<total))continue;
-          if(list.length<expected&&attempt===0)continue;
-          if([...warnings.keys()].some(up=>!pageIds.includes(up))){lastIssue+=", aviso sem produto";continue;}
+          if(malformed||(meta.status===206)!==(reported.size>0))continue;
+          const union=[...new Set([...pageIds,...reported])];
+          if(duplicate(union)||union.length>expected||(union.length===0&&offset<total))continue;
+          if(union.length<expected&&attempt===0)continue;
+          // Warnings and results must identify enough unique products to
+          // account for the page. Recover only the named missing members.
+          for(const up of recover){
+            const m={status:0,missing:[] as string[]};
+            let item:RecordData;
+            try {item=obj(await this.request("/marketplace/fbm/user-products/"+up+"/replenishment",{country:"BR"},undefined,undefined,m));}
+            catch(e){throw new SyncError("Estoque Full: página "+offset+", UP "+up+" não recuperado individualmente. "+(e instanceof SyncError?e.message:"Falha na consulta.")+" Dados anteriores preservados.");}
+            const identifiers=obj(item.identifiers);
+            if(id(identifiers.user_product_id)!==up||!Object.hasOwn(identifiers,"inventory_id")||m.missing.includes("identifiers")||
+              (m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k)))))throw new SyncError("Estoque Full: página "+offset+", UP "+up+" sem identificação ou campos válidos na recuperação.");
+            const index=pageIds.indexOf(up);
+            if(index>=0){list[index]=item;}
+            else{list.push(item);pageIds.push(up);}
+            if(m.status===206)warnings.set(up,new Set(m.missing));
+            else warnings.delete(up);
+          }
+          if(list.length!==union.length||duplicate(pageIds))throw new SyncError("Estoque Full: recuperação não confirmou os IDs da página "+offset+".");
           page={list,total,warnings};break;
         }
         if(!page)break;
