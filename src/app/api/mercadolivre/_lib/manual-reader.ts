@@ -118,6 +118,7 @@ async function fullBadRequest(response:Response) {
 
 export class ManualReader {
   calls = 0;
+  fullDiagnostic: {listed:number;unresolved:{up:string;reason:string}[];inventories:RecordData[];inventory_completed:boolean}|null=null;
   private deadline = Date.now()+BUDGET_MS;
   private token = "";
   private scopeSummary = "não informados";
@@ -357,12 +358,14 @@ export class ManualReader {
     // in the priority-sorted collection. Retry short/changing pages, and restart
     // once when membership changes; never accept gaps or duplicate user products.
     let entries:Entry[]|null=null;
-    let lastIssue="";
+    let lastIssue="",recoveryCalls=0;
+    let unresolved:{up:string;reason:string}[]=[];
     for(let pass=0;pass<2&&!entries;pass++){
+      unresolved=[];
       const collected:Entry[]=[],seen=new Set<string>();
       let offset=0,expectedTotal:number|undefined;
       for(;;){
-        let page:{list:unknown[];total:number;warnings:Map<string,Set<string>>}|null=null;
+        let page:{list:unknown[];total:number;warnings:Map<string,Set<string>>;covered:string[];unresolved:{up:string;reason:string}[]}|null=null;
         // Smaller pages can recover a malformed boundary response without
         // skipping records. Every attempt uses exactly the same offset.
         const sizes=[limit,limit,10,5,1];
@@ -424,30 +427,45 @@ export class ManualReader {
           if(union.length<expected&&attempt===0)continue;
           // Warnings and results must identify enough unique products to
           // account for the page. Recover only the named missing members.
+          const pending:{up:string;reason:string}[]=[];
+          const defer=(up:string,reason:string)=>{
+            const index=pageIds.indexOf(up);
+            if(index>=0){list.splice(index,1);pageIds.splice(index,1);}
+            warnings.delete(up);pending.push({up,reason});
+          };
           for(const up of recover){
+            // Keep individual recovery bounded. A missing/404 UP is not a zero
+            // stock record; continue discovery and retain it as unresolved.
+            if(recoveryCalls>=24){defer(up,"limite de recuperação individual");continue;}
+            recoveryCalls++;
             const m={status:0,missing:[] as string[]};
             let item:RecordData;
             try {item=obj(await this.request("/marketplace/fbm/user-products/"+up+"/replenishment",{country:"BR"},undefined,undefined,m));}
-            catch(e){throw new SyncError("Estoque Full: página "+offset+", UP "+up+" não recuperado individualmente. "+(e instanceof SyncError?e.message:"Falha na consulta.")+" Dados anteriores preservados.");}
+            catch(e){
+              if(e instanceof SyncError&&e.message.includes("HTTP 404.")){defer(up,"HTTP 404");continue;}
+              throw new SyncError("Estoque Full: página "+offset+", UP "+up+" não recuperado individualmente. "+(e instanceof SyncError?e.message:"Falha na consulta.")+" Dados anteriores preservados.");
+            }
             const identifiers=obj(item.identifiers);
             if(id(identifiers.user_product_id)!==up||!Object.hasOwn(identifiers,"inventory_id")||m.missing.includes("identifiers")||
-              (m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k)))))throw new SyncError("Estoque Full: página "+offset+", UP "+up+" sem identificação ou campos válidos na recuperação.");
+              (m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k))))){defer(up,"identificação parcial");continue;}
             const index=pageIds.indexOf(up);
             if(index>=0){list[index]=item;}
             else{list.push(item);pageIds.push(up);}
             if(m.status===206)warnings.set(up,new Set(m.missing));
             else warnings.delete(up);
           }
-          if(list.length!==union.length||duplicate(pageIds))throw new SyncError("Estoque Full: recuperação não confirmou os IDs da página "+offset+".");
-          page={list,total,warnings};break;
+          if(list.length+pending.length!==union.length||duplicate([...pageIds,...pending.map(p=>p.up)]))throw new SyncError("Estoque Full: recuperação não confirmou os IDs da página "+offset+".");
+          page={list,total,warnings,covered:union,unresolved:pending};break;
         }
         if(!page)break;
         expectedTotal??=page.total;
         for(const v of page.list){
           const row=obj(v),up=id(obj(row.identifiers).user_product_id);
-          seen.add(up);collected.push({row,missing:page.warnings.get(up)??new Set<string>()});
+          collected.push({row,missing:page.warnings.get(up)??new Set<string>()});
         }
-        offset+=page.list.length;
+        for(const up of page.covered)seen.add(up);
+        unresolved.push(...page.unresolved);
+        offset+=page.covered.length;
         if(offset===expectedTotal){
           if(seen.size!==expectedTotal)throw new SyncError("Estoque Full: total de identificadores divergente.");
           entries=collected;break;
@@ -456,6 +474,11 @@ export class ManualReader {
     }
     if(!entries)throw new SyncError("Estoque Full: paginação inconsistente após nova tentativa ("+lastIssue+"). Estoque anterior preservado.");
     const rows:RecordData[]=[],inventories=new Set<string>();
+    this.fullDiagnostic={listed:entries.length+unresolved.length,unresolved,inventories:entries.filter(({row})=>obj(row.identifiers).inventory_id!=null).map(({row,missing})=>{
+      const ids=obj(row.identifiers);
+      const total=!missing.has("stock")&&row.stock!=null&&quantity(obj(row.stock).total_stock)?obj(row.stock).total_stock:null;
+      return {inventory_id:ids.inventory_id,user_product_id:ids.user_product_id,seller_sku:ids.seller_sku??null,planning_total:total,physical_total:null,available_quantity:null,not_available_quantity:null,missing_fields:[...missing,"inventory_stock"]};
+    }),inventory_completed:false};
     const linked=entries.filter(({row})=>obj(row.identifiers).inventory_id!=null).length;
     for(const entry of entries){
       let r=entry.row,missing=entry.missing;
@@ -513,7 +536,11 @@ export class ManualReader {
         // The documented planner total also includes transfers and recoverable
         // restricted stock, so its difference from available is NOT inbound.
         pending_inbound:null});
+      const diagnosticIndex=this.fullDiagnostic.inventories.findIndex(v=>v.user_product_id===up);
+      this.fullDiagnostic.inventories[diagnosticIndex]={inventory_id:inventory,user_product_id:up,seller_sku:identifiers.seller_sku??null,planning_total:planningTotal,physical_total:inventoryStock?.total??null,available_quantity:inventoryStock?.available_quantity??null,not_available_quantity:inventoryStock?.not_available_quantity??null,missing_fields:[...missing]};
     }
+    this.fullDiagnostic.inventory_completed=true;
+    if(unresolved.length)throw new SyncError("Estoque Full: diagnóstico concluído — "+rows.length+" inventários identificados; "+unresolved.length+" produtos sem resposta individual. Resultado ainda não validado; estoque anterior preservado.");
     return rows;
   }
   async collect(category:Category, day?:string) {

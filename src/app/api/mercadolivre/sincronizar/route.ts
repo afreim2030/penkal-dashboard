@@ -178,6 +178,15 @@ export async function POST(request:NextRequest) {
         }
       }
     } catch(e) { message=e instanceof SyncError?e.message:"Falha inesperada na coleta. Os dados anteriores foram preservados."; }
+    if(category==="full"&&!result&&reader.fullDiagnostic){
+      const diagnostic=reader.fullDiagnostic;
+      const {error:diagnosticError}=await admin.from("mercado_livre_full_diagnostics").upsert({
+        account_id:account.id,run_id:run,created_at:new Date().toISOString(),listed_count:diagnostic.listed,
+        unresolved:diagnostic.unresolved,inventories:diagnostic.inventories,inventory_completed:diagnostic.inventory_completed,
+        request_count:reader.calls
+      },{onConflict:"account_id"});
+      if(diagnosticError)message=(message??"Falha no Full.")+" Não foi possível salvar o diagnóstico.";
+    }
     const {data:completed,error:saveError}=await admin.rpc("finish_mercado_livre_manual_sync",{
       p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run,p_ok:!!result,p_error:message,
       p_requests:reader.calls,p_snapshot:result?.rows??null,p_from:result?.from??null,p_to:result?.to??null
