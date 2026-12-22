@@ -363,32 +363,49 @@ export class ManualReader {
       let offset=0,expectedTotal:number|undefined;
       for(;;){
         let page:{list:unknown[];total:number;warnings:Map<string,Set<string>>}|null=null;
-        for(let attempt=0;attempt<2;attempt++){
+        // Smaller pages can recover a malformed boundary response without
+        // skipping records. Every attempt uses exactly the same offset.
+        const sizes=[limit,limit,10,5,1];
+        for(let attempt=0;attempt<sizes.length;attempt++){
+          const requestedLimit=sizes[attempt];
           const meta={status:0,missing:[] as string[]};
-          const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)},undefined,undefined,meta));
+          const p=obj(await this.request(path,{country:"BR",limit:String(requestedLimit),offset:String(offset)},undefined,undefined,meta));
           if(String(p.seller_id)!==seller)throw new SyncError("Estoque Full: resposta de outra conta ou sem identificação.");
-          const list=array(p.results),paging=obj(p.paging),total=paging.total;
-          if(!quantity(total)||total>MAX_RECORDS||paging.offset!==offset||paging.limit!==limit)throw new SyncError("Estoque Full: paginação inválida (offset "+offset+").");
+          const shape=(v:unknown)=>Array.isArray(v)?"lista("+v.length+")":v===null?"nulo":v===undefined?"ausente":typeof v;
+          const paging=p.paging&&typeof p.paging==="object"&&!Array.isArray(p.paging)?p.paging as RecordData:null;
+          const total=paging?.total;
+          lastIssue="offset "+offset+", HTTP "+meta.status+", limit "+requestedLimit+", results "+shape(p.results)+", warnings "+shape(p.warnings)+", total "+(quantity(total)?total:"inválido")+", inicial "+(expectedTotal??"não definido");
+          if(!quantity(total)||total>MAX_RECORDS||paging?.offset!==offset||paging?.limit!==requestedLimit)continue;
+          // Absence of warnings on a successful 200 is equivalent to no
+          // warnings; a 206 must always identify its missing content.
+          const rawWarnings=meta.status===200&&p.warnings==null?[]:p.warnings;
+          // Some implementations serialize an empty collection as null.
+          // Accept that only when pagination independently proves it empty.
+          const rawResults=p.results==null&&offset===total?[]:p.results;
+          if(!Array.isArray(rawResults)||!Array.isArray(rawWarnings))continue;
+          const list=rawResults;
           const warnings=new Map<string,Set<string>>();
-          for(const w of array(p.warnings)){
-            const warning=obj(w),up=id(warning.user_product_id),missing=array(warning.content_missing);
-            if(warning.code!=="partial_content"||warnings.has(up)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m)))throw new SyncError("Estoque Full: aviso parcial desconhecido na página "+offset+".");
-            warnings.set(up,new Set(missing as string[]));
+          let malformed=false;
+          for(const w of rawWarnings){
+            if(!w||typeof w!=="object"||Array.isArray(w)){malformed=true;break;}
+            const warning=w as RecordData;
+            const rawMissing=warning.content_missing;
+            const missing=Array.isArray(rawMissing)?rawMissing:typeof rawMissing==="string"?rawMissing.split(",").map(m=>m.trim()).filter(Boolean):[];
+            if(typeof warning.user_product_id!=="string"||!(/^(?:MLBU|U)\d{1,10}$/.test(warning.user_product_id))||warning.code!=="partial_content"||warnings.has(warning.user_product_id)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m))){
+              lastIssue+=", content_missing "+shape(rawMissing);malformed=true;break;
+            }
+            warnings.set(warning.user_product_id,new Set(missing as string[]));
           }
-          if((meta.status===206)!==(warnings.size>0))throw new SyncError("Estoque Full: resposta parcial sem avisos consistentes.");
+          if(malformed||(meta.status===206)!==(warnings.size>0))continue;
           const pageIds=list.map(v=>id(obj(obj(v).identifiers).user_product_id));
           if(pageIds.some(up=>!/^(?:MLBU|U)\d{1,10}$/.test(up)))throw new SyncError("Estoque Full: identificador inválido na página "+offset+".");
           const duplicated=new Set(pageIds).size!==pageIds.length||pageIds.some(up=>seen.has(up));
-          const expected=Math.min(limit,Math.max(0,total-offset));
+          const expected=Math.min(requestedLimit,Math.max(0,total-offset));
           const totalChanged=expectedTotal!==undefined&&total!==expectedTotal;
-          // A short page can be traversed by its actual length because offset
-          // counts skipped products, not page numbers. Require every ID unique,
-          // unchanged collection total, and exactly total IDs at completion.
-          const invalid=totalChanged||duplicated||offset>total||list.length>expected||(list.length===0&&offset<total);
-          lastIssue="offset "+offset+", recebidos "+list.length+", esperados "+expected+", total "+total+", total inicial "+(expectedTotal??total)+(duplicated?", IDs repetidos":"");
-          if(invalid)continue;
+          lastIssue+=", recebidos "+list.length+", esperados "+expected+(duplicated?", IDs repetidos":"");
+          if(totalChanged||duplicated||offset>total||list.length>expected||(list.length===0&&offset<total))continue;
           if(list.length<expected&&attempt===0)continue;
-          for(const up of warnings.keys())if(!pageIds.includes(up))throw new SyncError("Estoque Full: aviso sem produto correspondente na página "+offset+".");
+          if([...warnings.keys()].some(up=>!pageIds.includes(up))){lastIssue+=", aviso sem produto";continue;}
           page={list,total,warnings};break;
         }
         if(!page)break;
