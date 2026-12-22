@@ -100,6 +100,22 @@ async function forbiddenCode(response:Response) {
   return null;
 }
 
+// Only return fixed diagnostic labels, never arbitrary API error text.
+async function fullBadRequest(response:Response) {
+ const stream=response.body?.getReader();
+ if(!stream)return "causa não informada";
+ const chunks:Uint8Array[]=[];let size=0;
+ try{
+  while(true){const {done,value}=await stream.read();if(done)break;size+=value.length;if(size>8192){await stream.cancel();return "causa não informada";}chunks.push(value);}
+  const payload=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const info=obj(payload);
+  const hints=JSON.stringify([info.message,info.error,info.code,info.cause,info.details]).toLowerCase();
+  const parameters=["limit","offset","country","seller_id","product_tags","shipping_urgency","header"].filter(k=>new RegExp("\\b"+k+"\\b").test(hints));
+  const code=[info.error,info.code].find(v=>typeof v==="string"&&["invalid_request","bad_request","validation_error","invalid_parameter","invalid_params"].includes(v.toLowerCase()));
+  return (typeof code==="string"?code.toLowerCase():"solicitação inválida")+(parameters.length?" · campos citados: "+parameters.join(", "):" · causa específica não informada");
+ }catch{return "causa não informada";}
+}
+
 export class ManualReader {
   calls = 0;
   private deadline = Date.now()+BUDGET_MS;
@@ -130,6 +146,7 @@ export class ManualReader {
       const code=await forbiddenCode(response);
       throw new SyncError(resourceName(path)+": acesso negado (403) pelo Mercado Livre. Código: "+(code??"não informado")+". Escopos básicos do token: "+this.scopeSummary+". Revise as permissões no DevCenter.");
     }
+    if(response.status===400&&path.includes("/replenishment")) throw new SyncError("Estoque Full: HTTP 400 ("+await fullBadRequest(response)+"). Confira o recurso e os parâmetros. Dados anteriores preservados.");
     if (!response.ok || response.status === 206) throw new SyncError("Mercado Livre retornou HTTP "+response.status+". Confira a disponibilidade do recurso.");
     // Bound response size as well as time and number of requests.
     let size = 0;
@@ -257,18 +274,25 @@ export class ManualReader {
     const keys=["id","seller_id","title","status","price","currency_id","available_quantity","sold_quantity","seller_custom_field","inventory_id","user_product_id","last_updated","shipping","attributes","variations"];
     for(let i=0;i<list.length;i+=20) {
       const batch=list.slice(i,i+20);
-      const raw=array(await this.request("/items/bulk",{ids:batch.join(","),attributes:keys.map(k=>"body."+k).join(",")}));
+      // Read full envelopes as in the already validated performance integration.
+      const raw=array(await this.request("/items/bulk",{ids:batch.join(",")}));
       const seen=new Set<string>();
       for(const x of raw) {
         const item=obj(x);
-        if((item.status_code??item.code)!==200) throw new SyncError("Não foi possível consultar todos os anúncios do catálogo.");
+        const code=item.status_code??item.code;
+        const root=typeof item.id==="string"&&batch.includes(item.id)?item.id:"lote "+(Math.floor(i/20)+1);
+        if(code!=null&&code!==200&&code!=="200"){
+          const safe=typeof code==="number"&&Number.isInteger(code)&&code>=100&&code<=599||typeof code==="string"&&/^[1-5]\d{2}$/.test(code)?String(code):"inválido";
+          throw new SyncError("Produtos ("+root+"): HTTP "+safe+". Catálogo anterior preservado.");
+        }
         const b=obj(item.body), itemId=id(b.id);
-        if(!batch.includes(itemId) || String(b.seller_id)!==this.connection.seller_id || seen.has(itemId)) throw new SyncError("Resposta de catálogo incompatível com a conta.");
+        if(item.error!=null||b.error!=null||typeof b.title!=="string"||!b.title.trim()||typeof b.status!=="string"||!b.status.trim())throw new SyncError("Produtos ("+root+"): metadados incompletos. Catálogo anterior preservado.");
+        if(!batch.includes(itemId) || String(b.seller_id)!==this.connection.seller_id || seen.has(itemId)||item.id!=null&&item.id!==itemId) throw new SyncError("Resposta de catálogo incompatível com a conta.");
         seen.add(itemId);
         const entry=fields(b,keys.filter(k=>!["attributes","shipping","variations"].includes(k)));
         entry.shipping=b.shipping?fields(b.shipping,["logistic_type","mode","free_shipping"]):null;
         entry.sku_attributes=Array.isArray(b.attributes)?b.attributes.map(obj).filter(a=>a.id==="SELLER_SKU").map(a=>fields(a,["id","value_name"])):[];
-        entry.variations=Array.isArray(b.variations)?b.variations.map(v=>fields(v,["id","available_quantity","sold_quantity","seller_custom_field","inventory_id"])):[];
+        entry.variations=Array.isArray(b.variations)?b.variations.map(v=>fields(v,["id","available_quantity","sold_quantity","seller_custom_field","inventory_id","user_product_id"])):[];
         rows.push(entry);
       }
       if(seen.size!==batch.length) throw new SyncError("Resposta de catálogo incompleta.");
@@ -321,6 +345,41 @@ export class ManualReader {
     if(path!=="/items/visits"&&path!=="/items/bulk"&&!/^\/item\/MLB\d+\/performance$/.test(path)&&!/^\/items\/MLB\d+\/visits\/time_window$/.test(path)) throw new SyncError("Recurso de performance inválido.");
     return this.request(path,params);
   }
+  private async fullStock(seller:string) {
+    const path="/marketplace/fbm/sellers/"+seller+"/user-products/replenishment";
+    const rows:RecordData[]=[],seen=new Set<string>();
+    let offset=0,expectedTotal:number|undefined;
+    const limit=20;
+    for(;;){
+      const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)}));
+      if(String(p.seller_id)!==seller)throw new SyncError("Estoque Full: resposta de outra conta ou sem identificação.");
+      if(!Array.isArray(p.warnings)||p.warnings.length)throw new SyncError("Estoque Full: dados incompletos ou avisos na resposta. Estoque anterior preservado.");
+      const list=array(p.results),paging=obj(p.paging),total=paging.total;
+      if(typeof total!=="number"||!Number.isSafeInteger(total)||total<0||total>MAX_RECORDS||paging.offset!==offset||paging.limit!==limit)throw new SyncError("Estoque Full: paginação inválida (offset "+offset+").");
+      expectedTotal??=total;
+      if(total!==expectedTotal||list.length!==Math.min(limit,total-offset))throw new SyncError("Estoque Full: quantidade ou total divergente na página "+offset+". Estoque anterior preservado.");
+      for(const v of list){
+        const r=obj(v),identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
+        if(!/^(?:MLBU|U)\d{1,10}$/.test(up)||seen.has(up))throw new SyncError("Estoque Full: identificador de produto inválido ou duplicado.");
+        seen.add(up);
+        const product=obj(r.product),tags=array(product.tags);
+        if(tags.includes("is_fulfillment")){
+          // Missing stock is not zero; never publish an incomplete Full snapshot.
+          if(identifiers.inventory_id==null){
+            // The documented response without inventory_id is not associated with Full stock yet.
+            if(r.stock!=null)throw new SyncError("Estoque Full: estoque sem identificador de inventário para "+up+".");
+            continue;
+          }
+          if(r.stock==null)throw new SyncError("Estoque Full: estoque não informado para "+up+". Estoque anterior preservado.");
+          obj(r.stock);
+          rows.push(fields(r,["identifiers","product","stock","sales","recommendation"]));
+        }
+      }
+      offset+=list.length;
+      if(offset===total)break;
+    }
+    return rows;
+  }
   async collect(category:Category, day?:string) {
     const date=category==="vendas"||category==="publicidade"?closedDate(day):null;
     const seller=id(this.connection.seller_id);
@@ -343,8 +402,7 @@ export class ManualReader {
         bounded(rows);
       }
     } else {
-      const list=await this.page("/marketplace/fbm/sellers/"+seller+"/user-products/replenishment",{country:"BR"});
-      rows=list.filter(v=>array(obj(obj(v).product).tags).includes("is_fulfillment")).map(v=>fields(v,["identifiers","product","stock","sales","recommendation"]));
+      rows=await this.fullStock(seller);
     }
     bounded(rows);
     if(JSON.stringify(rows).length>2_500_000) throw new SyncError("Resultado excede o limite de armazenamento por execução.");
