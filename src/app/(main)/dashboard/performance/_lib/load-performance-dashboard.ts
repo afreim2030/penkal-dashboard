@@ -21,7 +21,8 @@ export interface PerformancePeriod {
 }
 export interface PerformanceDashboardData {
   daily: Array<{ date: string; visits: number; sales: number; units: number; grossSales: number }>;
-  coverage: { minDate: string | null; maxDate: string | null };
+  coverage: { minDate: string | null; maxDate: string | null; selectedDays?: number; previousDays?: number };
+  sources?: Array<{ start: string; end: string; origin: "api" | "planilha" }>;
   latestDay: {
     date: string | null;
     sales: number | null;

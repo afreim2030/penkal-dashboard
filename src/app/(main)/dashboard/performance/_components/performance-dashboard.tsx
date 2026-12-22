@@ -35,7 +35,7 @@ function PeriodCard({ title, period }: { title: string; period: PerformancePerio
             </span>
           </div>
         ) : (
-          "É necessário ter todos os dias do período importados."
+          "Não há dados utilizáveis neste período."
         )}
       </CardContent>
     </Card>
@@ -111,8 +111,10 @@ export function PerformanceDashboard({ data, start, end }: { data: PerformanceDa
   previousEnd.setUTCDate(previousEnd.getUTCDate() - 1);
   const previousStart = new Date(previousEnd);
   previousStart.setUTCDate(previousStart.getUTCDate() - days + 1);
-  const selected = summarize(start, end);
-  const previous = summarize(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+  const legacySelected = summarize(start, end);
+  const legacyPrevious = summarize(previousStart.toISOString().slice(0, 10), previousEnd.toISOString().slice(0, 10));
+  const selected = data.coverage.selectedDays === undefined ? legacySelected : { ...(data.periods.last7 ?? { ...legacySelected, visits: 0, sales: 0, units: 0, grossSales: 0, conversion: 0 }), daysWithData: data.coverage.selectedDays };
+  const previous = data.coverage.previousDays === undefined ? legacyPrevious : { ...(data.periods.previous7 ?? { ...legacyPrevious, visits: 0, sales: 0, units: 0, grossSales: 0, conversion: 0 }), daysWithData: data.coverage.previousDays };
   const latest = selected;
   const [ranking, setRanking] = useState<"visits" | "low-conversion" | "without-sales" | "no-visits">("visits");
   const rankings = {
@@ -127,39 +129,40 @@ export function PerformanceDashboard({ data, start, end }: { data: PerformanceDa
       <div>
         <h1 className="text-3xl font-semibold tracking-tight">Performance</h1>
         <p className="text-muted-foreground text-sm">Visitas, conversão e vendas de {date(start)} até {date(end)}.</p>
-        <p className="text-muted-foreground text-sm">{selected.daysWithData} de {days} dias com dados importados. Todos os cartões e a lista abaixo usam este período.</p>
-        {selected.daysWithData < days ? <p role="status" className="text-sm text-destructive">Dados parciais: faltam dias importados. Os totais representam somente os dias disponíveis.</p> : null}
+        <p className="text-muted-foreground text-sm">{selected.daysWithData} de {days} dias cobertos por relatórios. Todos os cartões e a lista abaixo usam este período.</p>
+        {data.sources?.some(s => s.origin === "api") && <p className="text-muted-foreground text-xs">API: {data.sources.filter(s => s.origin === "api").map(s => s.start === s.end ? date(s.start) : `${date(s.start)} a ${date(s.end)}`).join(" · ")}. Dados consolidados sem divisão artificial por dia.</p>}
+        {selected.daysWithData < days ? <p role="status" className="text-sm text-destructive">Dados parciais: faltam datas cobertas. Relatórios consolidados são usados somente quando cabem inteiros no período, sem sobreposição.</p> : null}
       </div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Visitas</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">{integer.format(latest.visits ?? 0)}</CardTitle>
+            <CardTitle className="text-2xl tabular-nums">{selected.daysWithData ? integer.format(latest.visits) : "—"}</CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">{date(start)} até {date(end)}</CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Vendas</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">{integer.format(latest.sales ?? 0)}</CardTitle>
+            <CardTitle className="text-2xl tabular-nums">{selected.daysWithData ? integer.format(latest.sales) : "—"}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Unidades</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">{integer.format(latest.units ?? 0)}</CardTitle>
+            <CardTitle className="text-2xl tabular-nums">{selected.daysWithData ? integer.format(latest.units) : "—"}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Conversão</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">{percentage(latest.conversion)}</CardTitle>
+            <CardTitle className="text-2xl tabular-nums">{selected.daysWithData ? percentage(latest.conversion) : "—"}</CardTitle>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Faturamento bruto</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">{currency.format(latest.grossSales ?? 0)}</CardTitle>
+            <CardTitle className="text-2xl tabular-nums">{selected.daysWithData ? currency.format(latest.grossSales) : "—"}</CardTitle>
           </CardHeader>
         </Card>
       </div>
@@ -167,7 +170,7 @@ export function PerformanceDashboard({ data, start, end }: { data: PerformanceDa
         <PeriodCard title="Período selecionado" period={selected.daysWithData > 0 ? selected : null} />
         <PeriodCard title="Período anterior equivalente" period={previous.daysWithData > 0 ? previous : null} />
       </div>
-      {previous.daysWithData < days ? <p className="text-muted-foreground text-sm">Comparação anterior parcial: {previous.daysWithData} de {days} dias importados.</p> : null}
+      {previous.daysWithData < days ? <p className="text-muted-foreground text-sm">Comparação anterior parcial: {previous.daysWithData} de {days} dias cobertos.</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button variant={ranking === "visits" ? "default" : "outline"} onClick={() => setRanking("visits")}>Mais visitas</Button>
         <Button variant={ranking === "low-conversion" ? "default" : "outline"} onClick={() => setRanking("low-conversion")}>Muitas visitas e baixa conversão</Button>
