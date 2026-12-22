@@ -344,6 +344,11 @@ export class ManualReader {
       }
     return rows;
   }
+  async diagnosticAdsGet(path:string,params:Record<string,string>={}) {
+    if(path==="/advertising/advertisers") return this.request(path,{product_id:"PADS"},"1");
+    if(!/^\/advertising\/MLB\/(?:advertisers\/\d+\/product_ads\/ad_groups\/search|product_ads\/ad_groups\/\d+\/ads)$/.test(path)) throw new SyncError("Recurso de diagnóstico inválido.");
+    return this.request(path,params,"2");
+  }
   async performanceGet(path:string,params:Record<string,string>={}) {
     if(path!=="/items/visits"&&path!=="/items/bulk"&&!/^\/item\/MLB\d+\/performance$/.test(path)&&!/^\/items\/MLB\d+\/visits\/time_window$/.test(path)) throw new SyncError("Recurso de performance inválido.");
     return this.request(path,params);

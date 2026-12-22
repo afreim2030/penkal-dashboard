@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import AdsDiagnosticPanel from "./ads-diagnostic-panel";
 import PerformancePanel from "./performance-panel";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
@@ -206,6 +207,7 @@ export default function IntegrationPage(){
               })}
             </div>
             <PerformancePanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
+            <AdsDiagnosticPanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
           </section>
         );
       })}
