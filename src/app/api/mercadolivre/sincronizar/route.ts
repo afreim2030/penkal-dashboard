@@ -88,6 +88,14 @@ export async function POST(request:NextRequest) {
   const body=input as Record<string,unknown>;
   if(!isCategory(body.category)||(body.slot!=="penkal"&&body.slot!=="saopaulo")) return json({error:"Selecione a conta e a categoria."},400);
   const category=body.category;
+  const yesterday=lastClosedDay();
+  const validDay=(d:unknown):d is string=>typeof d==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+"T00:00:00Z"))&&new Date(d+"T00:00:00Z").toISOString().slice(0,10)===d;
+  let salesFrom=yesterday,salesTo=yesterday;
+  if(category==="vendas"&&body.action===undefined&&(body.from!==undefined||body.to!==undefined)){
+    if(!validDay(body.from)||!validDay(body.to)||body.from>body.to||body.to>yesterday||Date.parse(body.to)-Date.parse(body.from)>365*86400000)
+      return json({error:"Selecione um período válido de até 366 dias encerrados. Hoje fica de fora."},400);
+    salesFrom=body.from;salesTo=body.to;
+  }
   if(body.action!==undefined&&body.action!=="confirm_empty"&&body.action!=="retry_empty") return json({error:"Ação inválida."},400);
   try {
     const auth=await authorizedAccounts();
@@ -124,7 +132,9 @@ export async function POST(request:NextRequest) {
       let daysProcessed=0, records=0, awaitingConfirmation=0, pendingDays:number|null=null;
       let failure:string|null=null;
       try {
-        const {data:plan,error:planError}=await admin.rpc("plan_mercado_livre_incremental_sync",args);
+        const {data:plan,error:planError}=category==="vendas"?
+          await admin.rpc("plan_mercado_livre_sales_range",{p_account:account.id,p_owner:auth.user.id,p_run:run,p_from:salesFrom,p_to:salesTo}):
+          await admin.rpc("plan_mercado_livre_incremental_sync",args);
         if(planError||!plan||!Array.isArray(plan.days)||typeof plan.pending!=="number"||typeof plan.awaiting!=="number"||plan.days.length>7) {
           throw new SyncError("Não foi possível consultar as datas pendentes no banco.");
         }
@@ -132,7 +142,7 @@ export async function POST(request:NextRequest) {
         awaitingConfirmation=plan.awaiting;
         if(plan.days.length>0) await reader.authorize();
         for(const day of plan.days) {
-          if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>lastClosedDay()) {
+          if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>lastClosedDay()||(category==="vendas"&&(day<salesFrom||day>salesTo))) {
             throw new SyncError("A data indicada pelo banco não está encerrada.");
           }
           const result=await reader.collect(category,day);
@@ -158,7 +168,7 @@ export async function POST(request:NextRequest) {
       });
       if(finishError||!finished) return json({error:"Não foi possível confirmar o encerramento. Consulte o status antes de tentar novamente.",daysProcessed,pendingDays,awaitingConfirmation},503);
       if(failure) return json({error:failure,daysProcessed,pendingDays,awaitingConfirmation,requests:reader.calls},502);
-      return json({ok:true,incremental:true,count:records,requests:reader.calls,daysProcessed,pendingDays,awaitingConfirmation});
+      return json({ok:true,incremental:true,count:records,requests:reader.calls,daysProcessed,pendingDays,awaitingConfirmation,...(category==="vendas"?{from:salesFrom,to:salesTo}:{})});
     }
     let result:Awaited<ReturnType<ManualReader["collect"]>>|null=null;
     let message:string|null=null;

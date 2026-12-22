@@ -16,11 +16,24 @@ type History={category:Category;status:"running"|"success"|"error";last_attempt_
 type PendingEmpty={id:string;category:Category;data_day:string|null;created_at:string};
 type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[]};
 type Result={category:Category;message:string;ok:boolean;warning?:boolean};
+type SalesPeriod={mode:"yesterday"|"custom";from:string;to:string};
+function yesterday(){
+  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+  const date=parts.find(x=>x.type==="year")!.value+"-"+parts.find(x=>x.type==="month")!.value+"-"+parts.find(x=>x.type==="day")!.value;
+  return new Date(Date.parse(date+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+}
+function defaultSalesPeriod():SalesPeriod{const day=yesterday();return {mode:"yesterday",from:day,to:day};}
+function validSalesPeriod(p:SalesPeriod){return p.mode==="yesterday"||!!p.from&&!!p.to&&p.from<=p.to&&p.to<=yesterday()&&Date.parse(p.to)-Date.parse(p.from)<=365*86400000;}
 const ENDPOINT="/api/mercadolivre/sincronizar";
 const formatDate=(value:string|null|undefined)=>value?new Date(value).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"Nunca";
 const btn="inline-flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 export default function IntegrationPage(){
+  const [salesPeriods,setSalesPeriods]=useState<Record<Slot,SalesPeriod>>(()=>({penkal:defaultSalesPeriod(),saopaulo:defaultSalesPeriod()}));
+  function changeSalesPeriod(slot:Slot,patch:Partial<SalesPeriod>){
+    setSalesPeriods(prev=>({...prev,[slot]:{...prev[slot],...patch}}));
+    setResults(prev=>({...prev,[slot]:(prev[slot]??[]).filter(r=>r.category!=="vendas")}));
+  }
   const [accounts,setAccounts]=useState<Account[]>([]);
   const [loading,setLoading]=useState(true);
   const [performanceBusy,setPerformanceBusy]=useState(false);
@@ -43,7 +56,8 @@ export default function IntegrationPage(){
   // Status is read from the local database only. This never calls Mercado Livre.
   useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
   async function sync(slot:Slot,categories:Category[]){
-    if(inFlight.current||performanceBusy)return;
+    if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot])))return;
+    const salesPeriod=salesPeriods[slot];
     inFlight.current=true;
     setResults(p=>({...p,[slot]:[]}));
     const output:Result[]=[];
@@ -53,7 +67,7 @@ export default function IntegrationPage(){
         const category=categories[i];
         setRunning({slot,category,step:i+1,total:categories.length});
         try{
-          const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,category})});
+          const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,category,...(category==="vendas"&&salesPeriod.mode==="custom"?{from:salesPeriod.from,to:salesPeriod.to}:{})})});
           const data=await r.json();
           if(!r.ok||!data.ok) {
             output.push({category,ok:false,message:(data.error??"Não foi possível sincronizar.")+(data.daysProcessed>0?" · "+data.daysProcessed+" dias concluídos e preservados.":"")});
@@ -64,10 +78,10 @@ export default function IntegrationPage(){
             const emptyWarning=Number(data.awaitingConfirmation??0)>0;
             const warning=emptyWarning||typeof data.warning==="string";
             const message=data.incremental?
-              (data.daysProcessed===0&&!warning&&data.pendingDays===0?"Dias encerrados já sincronizados · 0 consultas":
+              (data.daysProcessed===0&&!warning&&data.pendingDays===0?(category==="vendas"?"Período selecionado já sincronizado · 0 consultas":"Dias encerrados já sincronizados · 0 consultas"):
                 data.daysProcessed+" dia(s) concluído(s) · "+data.count+" registros · "+data.requests+" consultas"+
                 (warning?" · "+data.awaitingConfirmation+" dia(s) sem dados aguardando sua decisão.":"")+
-                (Number(data.pendingDays??0)>Number(data.awaitingConfirmation??0)?" · Há outras datas pendentes. Clique novamente para continuar.":!warning?" · Atualizado até ontem.":"")):
+                (Number(data.pendingDays??0)>Number(data.awaitingConfirmation??0)?" · Há outras datas pendentes. Clique novamente para continuar.":!warning?(category==="vendas"?" · Período selecionado concluído.":" · Atualizado até ontem."):"")):
               emptyWarning?"Nenhum registro retornado. Aguardando sua confirmação; dados anteriores preservados.":data.count+" registros salvos · "+data.requests+" consultas"+(data.warning?" · "+data.warning:"");
             output.push({category,ok:!emptyWarning,warning,message});
             setResults(p=>({...p,[slot]:[...output]}));
@@ -113,13 +127,15 @@ export default function IntegrationPage(){
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
         <div><p className="font-medium text-sm">Coleta inicial para validação</p>
-          <p className="text-muted-foreground text-sm">Os dados ficam separados dos relatórios atuais. Vendas e publicidade: somente datas encerradas ainda não coletadas. A primeira coleta começa sete dias antes de hoje, e cada clique processa até sete datas pendentes. Hoje fica sempre de fora. Produtos e Full consultam a situação atual. Limites por execução: 180 consultas e 90 segundos; dias concluídos permanecem salvos mesmo se um dia posterior falhar. Uma resposta sem registros fica aguardando confirmação e não é considerada concluída.</p></div>
+          <p className="text-muted-foreground text-sm">Os dados ficam separados dos relatórios atuais. Vendas: escolha o período. Publicidade: primeira coleta começa sete dias antes de hoje. Cada clique processa até sete datas pendentes, somente dias encerrados ainda não coletados. Hoje fica sempre de fora. Produtos e Full consultam a situação atual. Limites por execução: 180 consultas e 90 segundos; dias concluídos permanecem salvos mesmo se um dia posterior falhar. Uma resposta sem registros fica aguardando confirmação e não é considerada concluída.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
       {slots.map(slot=>{
         const account=accounts.find(a=>a.slot===slot);
         const slotName=slot==="penkal"?"Penkal":"São Paulo";
+        const salesPeriod=salesPeriods[slot];
+        const salesValid=validSalesPeriod(salesPeriod);
         const blocked=!account?.connected||account.busy||!!running||!!resolving||loading||performanceBusy;
         return (
           <section key={slot} className="overflow-hidden rounded-xl border bg-card">
@@ -133,7 +149,7 @@ export default function IntegrationPage(){
               </div>
               <div className="flex flex-wrap gap-2">
                 {!loading&&account&&!account.busy&&!running&&!resolving&&!performanceBusy&&<a className={btn} href={"/api/mercadolivre/autorizar?conta="+slot}><Link2 className="size-4"/>{account.connected?"Reautorizar":"Autorizar conta"}</a>}
-                <button type="button" disabled={blocked} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-primary-foreground text-sm font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50" onClick={()=>void sync(slot,CATEGORIES.map(c=>c.key))}>
+                <button type="button" disabled={blocked||!salesValid} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-primary-foreground text-sm font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50" onClick={()=>void sync(slot,CATEGORIES.map(c=>c.key))}>
                   <CloudDownload className="size-4"/> Sincronizar tudo
                 </button>
               </div>
@@ -146,7 +162,16 @@ export default function IntegrationPage(){
                 const current=results[slot]?.find(r=>r.category===category.key);
                 const empties=(account?.empty_pending??[]).filter(e=>e.category===category.key);
                 return <div key={category.key} className="grid gap-3 p-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center">
-                  <div><p className="font-medium">{category.name}</p><p className="mt-1 text-muted-foreground text-xs">{category.detail}</p></div>
+                  <div><p className="font-medium">{category.name}</p><p className="mt-1 text-muted-foreground text-xs">{category.detail}</p>
+                    {category.key==="vendas"&&<div className="mt-3 space-y-2">
+                      <label className="grid gap-1 text-xs">Período<select className="w-full max-w-60 rounded-md border bg-background p-2 text-sm" value={salesPeriod.mode} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeSalesPeriod(slot,e.target.value==="yesterday"?defaultSalesPeriod():{mode:"custom"})}><option value="yesterday">Ontem</option><option value="custom">Período personalizado</option></select></label>
+                      {salesPeriod.mode==="custom"?<div className="flex flex-wrap gap-2">
+                        <label className="grid gap-1 text-xs">De<input type="date" className="rounded-md border bg-background p-2 text-sm" value={salesPeriod.from} max={salesPeriod.to||yesterday()} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeSalesPeriod(slot,{from:e.target.value})}/></label>
+                        <label className="grid gap-1 text-xs">Até<input type="date" className="rounded-md border bg-background p-2 text-sm" value={salesPeriod.to} min={salesPeriod.from} max={yesterday()} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeSalesPeriod(slot,{to:e.target.value})}/></label>
+                      </div>:<p className="text-xs text-muted-foreground">{yesterday().split("-").reverse().join("/")}</p>}
+                      {!salesValid&&<p role="alert" className="text-xs text-destructive">Escolha até 366 dias encerrados, sem incluir hoje.</p>}
+                    </div>}
+                  </div>
                   <div className="space-y-1 text-xs">
                     <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(history?.last_success_at)}</span></p>
                     {history?.last_success_at&&<p className="text-muted-foreground">{history.record_count.toLocaleString("pt-BR")} registros {history.period_from&&history.period_to?"· "+history.period_from+" a "+history.period_to:""}</p>}
@@ -156,7 +181,8 @@ export default function IntegrationPage(){
                       <p>Aptas para venda: {history.full_summary.available?.toLocaleString("pt-BR")??"indisponível"} · Não disponíveis: {history.full_summary.unavailable?.toLocaleString("pt-BR")??"indisponível"}</p>
                       <p>Entrada pendente não discriminada pela API de reposição.</p>
                     </div>}
-                    {(category.key==="vendas"||category.key==="publicidade")&&<p className="text-muted-foreground">
+                    {category.key==="vendas"&&<p className="text-muted-foreground">{history?.completed_days??0} dias salvos no histórico · Hoje excluído</p>}
+                    {category.key==="publicidade"&&<p className="text-muted-foreground">
                       {history?.completed_days??0} dias concluídos · {history?.pending_days??7} pendentes · Hoje excluído
                     </p>}
                     {history?.status==="error"&&!current&&empties.length===0&&<p role="alert" className="flex items-start gap-1 text-destructive"><AlertCircle className="size-4 shrink-0"/>{history.error_message}</p>}
@@ -175,7 +201,7 @@ export default function IntegrationPage(){
                       </div>)}
                     </div>}
                   </div>
-                  <button type="button" className={btn} disabled={blocked} onClick={()=>void sync(slot,[category.key])}>{running?.slot===slot&&running.category===category.key?<Loader2 className="size-4 animate-spin"/>:<RefreshCw className="size-4"/>} Sincronizar</button>
+                  <button type="button" className={btn} disabled={blocked||(category.key==="vendas"&&!salesValid)} onClick={()=>void sync(slot,[category.key])}>{running?.slot===slot&&running.category===category.key?<Loader2 className="size-4 animate-spin"/>:<RefreshCw className="size-4"/>} Sincronizar</button>
                 </div>;
               })}
             </div>
