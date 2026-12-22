@@ -174,7 +174,7 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
               {integer.format(data.summary.stockTimeAffectedUnits)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-muted-foreground text-xs">Unidades do FULL</CardContent>
+          <CardContent className="text-muted-foreground text-xs">Unidades do FULL conforme planilha histórica</CardContent>
         </Card>
       </div>
 
@@ -182,7 +182,7 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
         <CardHeader>
           <CardTitle>Catálogo consolidado</CardTitle>
           <CardDescription>
-            Vendas até {formatDate(data.asOf.salesDate)} · FULL atualizado em {formatDate(data.asOf.fullSnapshotAt)}
+            Vendas até {formatDate(data.asOf.salesDate)} · FULL (planilha) de {formatDate(data.asOf.fullSnapshotAt)}
             {data.asOf.performanceDate ? ` · Performance até ${formatDate(data.asOf.performanceDate)}` : ""}.
           </CardDescription>
         </CardHeader>
@@ -209,7 +209,7 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
                 <TableHead className="w-24">SKU</TableHead>
                 <TableHead className="min-w-[280px]">Produto</TableHead>
                 <TableHead>Status</TableHead>
-                <SortHeader label="FULL" value="fullStock" active={sort} direction={direction} onChange={changeSort} />
+                <SortHeader label="FULL (planilha)" value="fullStock" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Vendidas" value="units" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Faturamento" value="revenue" active={sort} direction={direction} onChange={changeSort} />
                 <SortHeader label="Visitas 7d" value="visits" active={sort} direction={direction} onChange={changeSort} />
@@ -223,7 +223,7 @@ export function ProductsDashboard({ data }: { data: ProductsDashboardData }) {
               {sortedProducts.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={12} className="py-8 text-center text-muted-foreground">
-                    Nenhum produto com estoque FULL no momento.
+                    Nenhum produto com estoque FULL na planilha de referência.
                   </TableCell>
                 </TableRow>
               ) : sortedProducts.map((row) => (

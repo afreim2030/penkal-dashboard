@@ -16,7 +16,9 @@ type MonthComparison = {
   previousEnd: string;
   currentRevenue: number;
   previousRevenue: number;
-  daily: Array<{ date: string; label: string; current: number | null; previous: number }>;
+  currentDays:number;
+  previousDays:number;
+  daily: Array<{ date: string; label: string; current: number | null; previous: number | null }>;
 };
 
 function formatDate(value: string) {
@@ -25,7 +27,7 @@ function formatDate(value: string) {
 
 export function MonthlyComparisonChart({ data }: { data: MonthComparison | null }) {
   if (!data) return null;
-  const change = data.previousRevenue > 0 ? ((data.currentRevenue - data.previousRevenue) / data.previousRevenue) * 100 : null;
+  const change = data.previousRevenue > 0 && data.currentDays===data.daily.length && data.previousDays===data.daily.length ? ((data.currentRevenue - data.previousRevenue) / data.previousRevenue) * 100 : null;
 
   return (
     <Card>
@@ -33,7 +35,7 @@ export function MonthlyComparisonChart({ data }: { data: MonthComparison | null 
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div>
             <CardTitle>Faturamento por período</CardTitle>
-            <CardDescription>Compare os dias selecionados com o período imediatamente anterior de mesma duração.</CardDescription>
+            <CardDescription>Compare os dias selecionados com o período imediatamente anterior de mesma duração. Datas sem cobertura não são zero.</CardDescription>
           </div>
           <div className="grid grid-cols-2 gap-x-5 gap-y-1 text-sm lg:text-right">
             <span className="text-muted-foreground">Selecionado</span><strong className="tabular-nums">{currency.format(data.currentRevenue)}</strong>
@@ -48,7 +50,7 @@ export function MonthlyComparisonChart({ data }: { data: MonthComparison | null 
         </form>
       </CardHeader>
       <CardContent>
-        <p className="mb-3 text-xs text-muted-foreground">Período selecionado: {formatDate(data.start)} até {formatDate(data.end)} · Comparação: {formatDate(data.previousStart)} até {formatDate(data.previousEnd)}</p>
+        <p className="mb-3 text-xs text-muted-foreground">Período selecionado: {formatDate(data.start)} até {formatDate(data.end)} · Comparação: {formatDate(data.previousStart)} até {formatDate(data.previousEnd)} · Cobertura {data.currentDays}/{data.daily.length} e {data.previousDays}/{data.daily.length} dias</p>
         <div className="h-[330px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={data.daily} margin={{ top: 12, right: 16, left: 8, bottom: 0 }}>

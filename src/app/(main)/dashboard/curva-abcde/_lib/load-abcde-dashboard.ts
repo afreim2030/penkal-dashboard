@@ -9,11 +9,12 @@ export interface AbcdeRow {
 }
 export interface AbcdeDashboardData {
   currentMonth: string | null; previousMonth: string | null; hasPreviousMonth: boolean; period?: { start: string; end: string; previousStart: string; previousEnd: string };
+  coverage?: { currentDays:number; previousDays:number; expectedDays:number };
   summary: { products: number; dropped: number; improved: number; stable: number }; rows: AbcdeRow[];
 }
 export interface PeriodMetric { visits: number; sales: number; units: number; revenue: number; conversion: number; curve: Curve; }
 export interface ProductPeriodComparison {
-  asOf: string | null; windowDays: number;
+  asOf: string | null; windowDays: number; coverage?:Record<string,number>;
   rows: Array<{ sku: string | null; mlb: string | null; productName: string; periods: Record<string, PeriodMetric> }>;
 }
 export async function loadAbcdeDashboard(start?: string, end?: string): Promise<AbcdeDashboardData | null> {

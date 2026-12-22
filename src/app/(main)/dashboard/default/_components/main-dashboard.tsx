@@ -84,14 +84,14 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Estoque FULL</CardDescription>
+            <CardDescription>{data.fullApi?"FULL físico informado (parcial)":"Estoque FULL (planilha)"}</CardDescription>
             <CardTitle className="flex items-center gap-2 text-2xl tabular-nums">
               <Warehouse className="size-5" />
-              {integer.format(data.fullStock)}
+              {data.fullStock===null?"—":integer.format(data.fullStock)}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">
-            {integer.format(data.products.summary.withFullStock)} SKUs com saldo
+            {data.fullApi ? `${data.fullApi.summary.physical_count}/${data.fullApi.summary.inventories} inventários com resposta física · planejamento: ${data.fullApi.summary.planning===null?"—":integer.format(data.fullApi.summary.planning)} un.` : `${integer.format(data.products.summary.withFullStock)} SKUs com saldo`}
           </CardContent>
         </Card>
         <Card>
@@ -207,7 +207,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
 
         <Card>
           <CardHeader>
-            <CardTitle>Recebimentos FULL recentes</CardTitle>
+            <CardTitle>Recebimentos FULL recentes (planilhas)</CardTitle>
             <CardDescription>Últimos envios processados pelo Mercado Livre.</CardDescription>
           </CardHeader>
           <CardContent>
