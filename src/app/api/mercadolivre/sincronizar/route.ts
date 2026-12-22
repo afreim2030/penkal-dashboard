@@ -18,6 +18,13 @@ async function authorizedAccounts() {
   return {user,accounts:(data??[]).filter(a=>belongsToSlot(a.name,"penkal")||belongsToSlot(a.name,"saopaulo"))};
 }
 
+function fullWarning(rows:unknown):string|null {
+  if(!Array.isArray(rows))return null;
+  const incomplete=rows.filter(r=>r&&typeof r==="object"&&Array.isArray(r.missing_fields)&&r.missing_fields.length>0).length;
+  const fallback=rows.filter(r=>r&&typeof r==="object"&&r.stock_source==="inventory").length;
+  return incomplete?incomplete+" produto(s) com dados complementares indisponíveis; campos ausentes não são zero."+(fallback?" Estoque de "+fallback+" confirmado pelo inventário Full.":""):null;
+}
+
 export async function GET() {
   try {
     const auth=await authorizedAccounts();
@@ -26,11 +33,12 @@ export async function GET() {
     if(!admin) return json({error:"Integração não configurada."},503);
     const ids=auth.accounts.map(a=>a.id);
     if(!ids.length) return json({accounts:[]});
-    const [connections,history,locks,emptyPending]=await Promise.all([
+    const [connections,history,locks,emptyPending,fullSnapshots]=await Promise.all([
       admin.from("mercado_livre_connections").select("account_id,seller_nickname").in("account_id",ids),
       admin.from("mercado_livre_manual_syncs").select("account_id,category,status,last_attempt_at,last_success_at,error_message,record_count,request_count,period_from,period_to,coverage_start,completed_days").in("account_id",ids),
       admin.from("mercado_livre_manual_locks").select("account_id,category,expires_at").in("account_id",ids),
-      admin.from("mercado_livre_manual_empty_pending").select("id,account_id,category,data_day,created_at").in("account_id",ids).order("created_at",{ascending:true})
+      admin.from("mercado_livre_manual_empty_pending").select("id,account_id,category,data_day,created_at").in("account_id",ids).order("created_at",{ascending:true}),
+      admin.from("mercado_livre_manual_syncs").select("account_id,snapshot").eq("category","full").in("account_id",ids)
     ]);
     if(connections.error||history.error||locks.error||emptyPending.error) return json({error:"Não foi possível carregar os registros locais."},503);
     return json({accounts:auth.accounts.map(a=>{
@@ -43,8 +51,9 @@ export async function GET() {
           const closed=h.category==="vendas"||h.category==="publicidade";
           const days=h.coverage_start?Math.max(0,Math.floor((Date.parse(lastClosedDay())-Date.parse(h.coverage_start))/86400000)+1-(h.completed_days??0)):7;
           const pending=closed?days:null;
+          const warning=h.category==="full"?fullWarning(fullSnapshots.data?.find(f=>f.account_id===a.id)?.snapshot):null;
           return h.status==="running"&&(!lock||lock.category!==h.category)?
-            {...h,pending_days:pending,status:"error",error_message:"Execução interrompida. Dias concluídos preservados. Você pode tentar novamente."}:{...h,pending_days:pending};
+            {...h,pending_days:pending,status:"error",error_message:"Execução interrompida. Dias concluídos preservados. Você pode tentar novamente."}:{...h,pending_days:pending,warning};
         })};
     })});
   } catch { return json({error:"Não foi possível consultar a integração."},503); }
@@ -164,6 +173,6 @@ export async function POST(request:NextRequest) {
     if(saveError||!completed) return json({error:"Não foi possível confirmar o armazenamento. Confira o status antes de tentar novamente."},503);
     if(emptyAwaiting) return json({ok:true,awaitingConfirmation:1,count:0,requests:reader.calls});
     if(!result) return json({error:message??"Falha na coleta.",requests:reader.calls},502);
-    return json({ok:true,count:result.rows.length,requests:reader.calls,from:result.from,to:result.to});
+    return json({ok:true,count:result.rows.length,requests:reader.calls,from:result.from,to:result.to,warning:category==="full"?fullWarning(result.rows):null});
   } catch { return json({error:"Não foi possível concluir a operação. Consulte o estado da sincronização."},503); }
 }

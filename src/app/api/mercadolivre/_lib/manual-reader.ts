@@ -123,7 +123,7 @@ export class ManualReader {
   private scopeSummary = "não informados";
   private advertisers: unknown[] | null = null;
   constructor(private connection: Connection) {}
-  private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams): Promise<unknown> {
+  private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams, fullMeta?: {status:number;missing:string[]}): Promise<unknown> {
     if (this.calls >= MAX_CALLS || Date.now() >= this.deadline) {
       throw new SyncError("Limite de tempo ou consultas atingido. Os dados anteriores foram preservados.");
     }
@@ -147,7 +147,9 @@ export class ManualReader {
       throw new SyncError(resourceName(path)+": acesso negado (403) pelo Mercado Livre. Código: "+(code??"não informado")+". Escopos básicos do token: "+this.scopeSummary+". Revise as permissões no DevCenter.");
     }
     if(response.status===400&&path.includes("/replenishment")) throw new SyncError("Estoque Full: HTTP 400 ("+await fullBadRequest(response)+"). Confira o recurso e os parâmetros. Dados anteriores preservados.");
-    if (!response.ok || response.status === 206) throw new SyncError("Mercado Livre retornou HTTP "+response.status+". Confira a disponibilidade do recurso.");
+    const fullPartialAllowed=!!fullMeta&&!form&&/^\/marketplace\/fbm\/(?:sellers\/\d+\/user-products|user-products\/(?:MLBU|U)\d{1,10})\/replenishment$/.test(path);
+    if(fullMeta){fullMeta.status=response.status;fullMeta.missing=(response.headers.get("X-Content-Missing")??"").split(",").map(s=>s.trim()).filter(Boolean);}
+    if (!response.ok || (response.status === 206&&!fullPartialAllowed)) throw new SyncError("Mercado Livre retornou HTTP "+response.status+". Confira a disponibilidade do recurso.");
     // Bound response size as well as time and number of requests.
     let size = 0;
     const chunks: Uint8Array[] = [];
@@ -347,34 +349,70 @@ export class ManualReader {
   }
   private async fullStock(seller:string) {
     const path="/marketplace/fbm/sellers/"+seller+"/user-products/replenishment";
-    const rows:RecordData[]=[],seen=new Set<string>();
+    const rows:RecordData[]=[],seen=new Set<string>(),inventories=new Set<string>();
+    const allowed=new Set(["product","sales","stock"]);
+    const quantity=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
     let offset=0,expectedTotal:number|undefined;
     const limit=20;
     for(;;){
-      const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)}));
+      const meta={status:0,missing:[] as string[]};
+      const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)},undefined,undefined,meta));
       if(String(p.seller_id)!==seller)throw new SyncError("Estoque Full: resposta de outra conta ou sem identificação.");
-      if(!Array.isArray(p.warnings)||p.warnings.length)throw new SyncError("Estoque Full: dados incompletos ou avisos na resposta. Estoque anterior preservado.");
       const list=array(p.results),paging=obj(p.paging),total=paging.total;
       if(typeof total!=="number"||!Number.isSafeInteger(total)||total<0||total>MAX_RECORDS||paging.offset!==offset||paging.limit!==limit)throw new SyncError("Estoque Full: paginação inválida (offset "+offset+").");
       expectedTotal??=total;
       if(total!==expectedTotal||list.length!==Math.min(limit,total-offset))throw new SyncError("Estoque Full: quantidade ou total divergente na página "+offset+". Estoque anterior preservado.");
+      const warnings=new Map<string,Set<string>>();
+      for(const w of array(p.warnings)){
+        const warning=obj(w),up=id(warning.user_product_id),missing=array(warning.content_missing);
+        if(warning.code!=="partial_content"||warnings.has(up)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m)))throw new SyncError("Estoque Full: aviso parcial desconhecido na página "+offset+".");
+        warnings.set(up,new Set(missing as string[]));
+      }
+      if((meta.status===206)!==(warnings.size>0))throw new SyncError("Estoque Full: resposta parcial sem avisos consistentes.");
       for(const v of list){
-        const r=obj(v),identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
+        let r=obj(v);
+        const identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
         if(!/^(?:MLBU|U)\d{1,10}$/.test(up)||seen.has(up))throw new SyncError("Estoque Full: identificador de produto inválido ou duplicado.");
         seen.add(up);
-        const product=obj(r.product),tags=array(product.tags);
-        if(tags.includes("is_fulfillment")){
-          // Missing stock is not zero; never publish an incomplete Full snapshot.
-          if(identifiers.inventory_id==null){
-            // The documented response without inventory_id is not associated with Full stock yet.
-            if(r.stock!=null)throw new SyncError("Estoque Full: estoque sem identificador de inventário para "+up+".");
-            continue;
-          }
-          if(r.stock==null)throw new SyncError("Estoque Full: estoque não informado para "+up+". Estoque anterior preservado.");
-          obj(r.stock);
-          rows.push(fields(r,["identifiers","product","stock","sales","recommendation"]));
+        let missing=warnings.get(up)??new Set<string>();
+        warnings.delete(up);
+        // A null inventory_id is explicitly documented as not linked to Full.
+        if(!Object.hasOwn(identifiers,"inventory_id"))throw new SyncError("Estoque Full: inventário não identificado para "+up+".");
+        if(identifiers.inventory_id===null){
+          if(r.stock!=null&&!missing.has("stock"))throw new SyncError("Estoque Full: estoque sem inventário para "+up+".");
+          continue;
         }
+        const inventory=id(identifiers.inventory_id);
+        if(inventories.has(inventory))throw new SyncError("Estoque Full: inventário duplicado "+inventory+".");
+        inventories.add(inventory);
+        // Retry only the affected Full product, once; never treat partial placeholders as zero.
+        if(missing.size){
+          const m={status:0,missing:[] as string[]};
+          const individual=obj(await this.request("/marketplace/fbm/user-products/"+up+"/replenishment",{country:"BR"},undefined,undefined,m));
+          if(m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k))))throw new SyncError("Estoque Full: resposta individual incompleta sem identificação segura para "+up+".");
+          const ii=obj(individual.identifiers);
+          if(id(ii.user_product_id)!==up||id(ii.inventory_id)!==inventory)throw new SyncError("Estoque Full: inventário divergente para "+up+".");
+          // Preserve valid page fields when the individual endpoint omits them.
+          const remain=new Set<string>();
+          for(const key of allowed){
+            if(!m.missing.includes(key)&&individual[key]!=null)r={...r,[key]:individual[key]};
+            else if(missing.has(key)||r[key]==null)remain.add(key);
+          }
+          missing=remain;
+        }
+        let inventoryStock:RecordData|null=null;
+        if(missing.has("stock")||r.stock==null||!quantity(obj(r.stock).total_stock)){
+          const stock=obj(await this.request("/inventories/"+inventory+"/stock/fulfillment",{}));
+          if(id(stock.inventory_id)!==inventory||!quantity(stock.total)||!quantity(stock.available_quantity)||!quantity(stock.not_available_quantity)||stock.total!==stock.available_quantity+stock.not_available_quantity)throw new SyncError("Estoque Full: quantidade de inventário inválida para "+up+". Nenhum estoque incompleto foi salvo.");
+          inventoryStock=fields(stock,["inventory_id","total","available_quantity","not_available_quantity","not_available_detail","external_references"]);
+          missing.add("stock");
+        }
+        for(const k of ["product","sales"])if(r[k]==null)missing.add(k);
+        const result=fields(r,["identifiers","product","stock","sales","recommendation","eligibility_benefits"]);
+        for(const k of missing)result[k]=null;
+        rows.push({...result,inventory_stock:inventoryStock,missing_fields:[...missing],stock_source:inventoryStock?"inventory":"replenishment"});
       }
+      if(warnings.size)throw new SyncError("Estoque Full: aviso sem produto correspondente na página "+offset+".");
       offset+=list.length;
       if(offset===total)break;
     }

@@ -12,7 +12,7 @@ const CATEGORIES = [
 ] as const;
 type Category=(typeof CATEGORIES)[number]["key"];
 type Slot="penkal"|"saopaulo";
-type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null};
+type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null;warning?:string|null};
 type PendingEmpty={id:string;category:Category;data_day:string|null;created_at:string};
 type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[]};
 type Result={category:Category;message:string;ok:boolean;warning?:boolean};
@@ -61,14 +61,15 @@ export default function IntegrationPage(){
             // Stop on concurrency, credentials, or upstream rate limits to prevent repeated work.
             if(r.status===409||r.status===401||String(data.error??"").includes("429")||String(data.error??"").includes("(401)"))break;
           }else{
-            const warning=Number(data.awaitingConfirmation??0)>0;
+            const emptyWarning=Number(data.awaitingConfirmation??0)>0;
+            const warning=emptyWarning||typeof data.warning==="string";
             const message=data.incremental?
               (data.daysProcessed===0&&!warning&&data.pendingDays===0?"Dias encerrados já sincronizados · 0 consultas":
                 data.daysProcessed+" dia(s) concluído(s) · "+data.count+" registros · "+data.requests+" consultas"+
                 (warning?" · "+data.awaitingConfirmation+" dia(s) sem dados aguardando sua decisão.":"")+
                 (Number(data.pendingDays??0)>Number(data.awaitingConfirmation??0)?" · Há outras datas pendentes. Clique novamente para continuar.":!warning?" · Atualizado até ontem.":"")):
-              warning?"Nenhum registro retornado. Aguardando sua confirmação; dados anteriores preservados.":data.count+" registros salvos · "+data.requests+" consultas";
-            output.push({category,ok:!warning,warning,message});
+              emptyWarning?"Nenhum registro retornado. Aguardando sua confirmação; dados anteriores preservados.":data.count+" registros salvos · "+data.requests+" consultas"+(data.warning?" · "+data.warning:"");
+            output.push({category,ok:!emptyWarning,warning,message});
             setResults(p=>({...p,[slot]:[...output]}));
           }
         }catch{
@@ -153,6 +154,7 @@ export default function IntegrationPage(){
                       {history?.completed_days??0} dias concluídos · {history?.pending_days??7} pendentes · Hoje excluído
                     </p>}
                     {history?.status==="error"&&!current&&empties.length===0&&<p role="alert" className="flex items-start gap-1 text-destructive"><AlertCircle className="size-4 shrink-0"/>{history.error_message}</p>}
+                    {history?.warning&&!current&&<p role="alert" className="flex items-start gap-1 text-amber-700 dark:text-amber-400"><AlertCircle className="size-4 shrink-0"/>{history.warning}</p>}
                     {history?.status==="running"&&!current&&<p className="text-muted-foreground">Em execução</p>}
                     {current&&<p aria-live="polite" className={"flex items-start gap-1 "+(current.warning?"text-amber-700 dark:text-amber-400":current.ok?"text-emerald-600":"text-destructive")}>{current.ok?<CheckCircle2 className="size-4 shrink-0"/>:<AlertCircle className="size-4 shrink-0"/>}{current.message}</p>}
                   {empties.length>0&&<div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3" role="alert">
