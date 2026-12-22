@@ -60,6 +60,7 @@ const ERROR_CODES = new Set([
 ]);
 function resourceName(path:string) {
   if(path==="/orders/search") return "Vendas";
+  if(path==="/billing/integration/group/ML/order/details") return "Financeiro: detalhes por pedido";
   if(path==="/advertising/advertisers") return "Publicidade: anunciantes";
   if(path.startsWith("/advertising/")) return "Publicidade: campanhas";
   if(path.includes("/items/search")||path==="/items/bulk") return "Produtos";
@@ -343,6 +344,10 @@ export class ManualReader {
           })});
       }
     return rows;
+  }
+  async diagnosticFinancialGet(orderIds:string[]) {
+    if(!orderIds.length||orderIds.length>30||new Set(orderIds).size!==orderIds.length||orderIds.some(v=>!/^\d{1,20}$/.test(v))) throw new SyncError("Lote financeiro inválido.");
+    return this.request("/billing/integration/group/ML/order/details",{order_ids:orderIds.join(",")});
   }
   async diagnosticAdsGet(path:string,params:Record<string,string>={}) {
     if(path==="/advertising/advertisers") return this.request(path,{product_id:"PADS"},"1");

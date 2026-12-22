@@ -1,0 +1,91 @@
+// Isolated, read-only financial diagnosis. Monetary values are integer cents.
+type Row=Record<string,unknown>;
+export function object(v:unknown):Row {return v!==null&&typeof v==="object"&&!Array.isArray(v)?v as Row:{};}
+export function identifier(v:unknown):string|null {return typeof v==="number"&&Number.isSafeInteger(v)&&v>0?String(v):typeof v==="string"&&/^\d{1,20}$/.test(v)?v:null;}
+function cents(v:unknown):number|null {if(v===null||v===undefined||v==="")return null;const n=typeof v==="number"||typeof v==="string"?Number(v):NaN;return Number.isFinite(n)&&Math.abs(n)<1e10?Math.round(n*100):null;}
+function list(v:unknown):unknown[]{return Array.isArray(v)?v:[];}
+const money=(v:unknown)=>cents(v)??0;
+type Fee={gross:number|null;net:number|null;rebate:number|null;discount:number|null};
+type Charge={id:string;subtype:string;type:string;amount:number;debited:string;currency:string|null;orders:string[]};
+export type Bill={id:string;fee:Fee;charges:Charge[];payments:number|null;issues:string[]};
+export function parseBilling(payload:unknown,requested:string[]):Bill[] {
+ const p=object(payload);if(!Array.isArray(p.results)||p.offset!==0||typeof p.total!=="number"||p.total!==p.results.length||(typeof p.limit==="number"&&p.results.length>p.limit))throw new Error("Paginação financeira incompleta ou formato diferente do documentado.");
+ const seen=new Set<string>();
+ return p.results.map(raw=>{
+  const row=object(raw),id=identifier(row.order_id);
+  if(!id||!requested.includes(id)||seen.has(id))throw new Error("Pedido não solicitado ou duplicado no retorno financeiro.");
+  seen.add(id);const f=object(row.sale_fee),issues:string[]=[],charges:Charge[]=[];
+  if(!Array.isArray(row.details)||row.details.length===0)issues.push("Detalhes de cobrança ausentes.");
+  for(const value of list(row.details)){
+   const detail=object(value),c=object(detail.charge_info),currency=object(detail.currency_info).currency_id,
+    key=identifier(c.detail_id),amount=cents(c.detail_amount),type=c.detail_type,subtype=c.detail_sub_type;
+   if(!key||amount===null||typeof subtype!=="string"||!/^[-A-Z0-9_]{1,30}$/.test(subtype)||typeof type!=="string"||!["CHARGE","BONUS"].includes(type)||currency!=="BRL"){
+    issues.push("Cobrança com identificação, moeda, tipo ou valor não confirmado.");continue;
+   }
+   const orders=[...new Set([id,...list(detail.sales_info).map(x=>identifier(object(x).order_id)).filter((x):x is string=>x!==null)])].sort();
+   charges.push({id:key,subtype,type,amount,debited:typeof c.debited_from_operation==="string"&&["YES","NO","INAPPLICABLE"].includes(c.debited_from_operation)?c.debited_from_operation:"UNKNOWN",currency:"BRL",orders});
+  }
+  const fee={gross:cents(f.gross),net:cents(f.net),rebate:cents(f.rebate),discount:cents(f.discount)};
+  if(fee.net===null)issues.push("Tarifa líquida não informada.");
+  return {id,fee,charges,payments:Array.isArray(row.payment_info)?row.payment_info.length:null,issues};
+ });
+}
+function sheetValues(row:Row){
+ const fee=cents(row.sale_fee_tax)??cents(row.fees);
+ return {fee:fee===null?null:-fee,freight:-(money(row.shipping_fee)+money(row.shipping_revenue)+money(row.exchange_shipping_cost)+money(row.declared_dimensions_shipping_cost)+money(row.dimensions_difference_cost)),installments:-money(row.installment_fee),adjustments:money(row.discounts_bonuses),refunds:money(row.cancellations_refunds),net:cents(row.net_amount)};
+}
+export function compareFinancial(snapshot:unknown[],bills:Bill[],sheet:Row[]|null){
+ const orderMap=new Map<string,{group:string;sku:string[];gross:number;fee:number|null}>();
+ for(const raw of snapshot){
+  const o=object(raw),id=identifier(o.id);if(!id||orderMap.has(id))throw new Error("Pedidos salvos com identificação inconsistente.");
+  const lines=list(o.order_items).map(object),sku=lines.map(l=>{const i=object(l.item);return [i.seller_sku??i.seller_custom_field,i.id].filter(v=>typeof v==="string").join(" / ");}).filter(Boolean);
+  let gross=0,fee:number|null=0;
+  for(const l of lines){const q=Number(l.quantity),price=cents(l.unit_price),f=cents(l.sale_fee);if(!Number.isSafeInteger(q)||q<1||price===null)throw new Error("Item salvo inválido.");gross+=q*price;fee=fee===null||f===null?null:fee+q*f;}
+  orderMap.set(id,{group:identifier(o.pack_id)??id,sku,gross,fee});
+ }
+ const groups=new Map<string,{id:string;skus:Set<string>;orders:number;received:number;apiFee:number|null;originalFee:number|null;sheetFee:number|null;sheetRows:number}>();
+ for(const o of orderMap.values()){
+  const g=groups.get(o.group)??{id:o.group,skus:new Set<string>(),orders:0,received:0,apiFee:0,originalFee:0,sheetFee:null,sheetRows:0};
+  g.orders++;o.sku.forEach(s=>g.skus.add(s));g.originalFee=g.originalFee===null||o.fee===null?null:g.originalFee+o.fee;groups.set(o.group,g);
+ }
+ let feesGross=0,feesNet=0,feesRebate=0,netCount=0,grossCount=0,rebateCount=0;const issues:string[]=[],unique=new Map<string,Charge>();
+ const billIds=new Set<string>();
+ for(const b of bills){
+  const o=orderMap.get(b.id);if(!o||billIds.has(b.id))throw new Error("Pedido financeiro duplicado ou não pertence ao dia.");
+  billIds.add(b.id);const g=groups.get(o.group)!;g.received++;g.apiFee=g.apiFee===null||b.fee.net===null?null:g.apiFee+b.fee.net;
+  if(b.fee.net!==null){netCount++;feesNet+=b.fee.net;}if(b.fee.gross!==null){grossCount++;feesGross+=b.fee.gross;}if(b.fee.rebate!==null){rebateCount++;feesRebate+=b.fee.rebate;}
+  for(const issue of b.issues)issues.push(b.id+": "+issue);
+  for(const c of b.charges){
+   const prev=unique.get(c.id);
+   if(!prev)unique.set(c.id,c);
+   else if(prev.amount!==c.amount||prev.subtype!==c.subtype||prev.type!==c.type||prev.debited!==c.debited){issues.push("Cobrança "+c.id+" retornou com valores conflitantes.");}
+  }
+ }
+ const missing=[...orderMap.keys()].filter(id=>!billIds.has(id));
+ for(const g of groups.values())if(g.received!==g.orders)g.apiFee=null;
+ const subtypes:Record<string,{count:number;amount:number;debited:string}>={};
+ let freight=0,freightCount=0;
+ for(const c of unique.values()){
+  const key=c.subtype+" / "+c.type+" / "+c.debited;
+  const v=subtypes[key]??{count:0,amount:0,debited:c.debited};v.count++;v.amount+=c.amount;subtypes[key]=v;
+  if((c.subtype==="CXD"&&c.type==="CHARGE")||(c.subtype==="BXD"&&c.type==="BONUS")){freightCount++;freight+=(c.type==="CHARGE"?1:-1)*Math.abs(c.amount);}
+ }
+ let sheetTotals:null|{fee:number|null;freight:number;installments:number;adjustments:number;refunds:number;net:number|null}=null,unmatchedSheet=0,unmatchedGroups=0,selectedSheetRows=0;
+ if(sheet!==null){
+  const parents=new Set(sheet.filter(r=>r.record_type==="package_summary").map(r=>identifier(r.sale_number)).filter((v):v is string=>!!v));
+  const selected=sheet.filter(r=>r.record_type==="package_summary"||r.record_type==="sale_item"&&!parents.has(identifier(r.package_parent_sale_number)??""));
+  selectedSheetRows=selected.length;sheetTotals={fee:0,freight:0,installments:0,adjustments:0,refunds:0,net:0};
+  for(const r of selected){
+   const v=sheetValues(r);sheetTotals.fee=sheetTotals.fee===null||v.fee===null?null:sheetTotals.fee+v.fee;sheetTotals.net=sheetTotals.net===null||v.net===null?null:sheetTotals.net+v.net;
+   sheetTotals.freight+=v.freight;sheetTotals.installments+=v.installments;sheetTotals.adjustments+=v.adjustments;sheetTotals.refunds+=v.refunds;
+   const number=identifier(r.sale_number),parent=identifier(r.package_parent_sale_number);
+   const key=(parent&&groups.has(parent)?parent:null)??(number?orderMap.get(number)?.group??number:null);
+   const g=key?groups.get(key):null;
+   if(!g){unmatchedSheet++;continue;}
+   g.sheetFee=g.sheetRows===0?v.fee:g.sheetFee===null||v.fee===null?null:g.sheetFee+v.fee;g.sheetRows++;
+  }
+  unmatchedGroups=[...groups.values()].filter(g=>g.sheetRows===0).length;
+ }
+ const compareGroups=[...groups.values()].map(g=>({...g,skus:[...g.skus],difference:g.apiFee===null||g.sheetFee===null?null:g.apiFee-g.sheetFee}));
+ return {orders:orderMap.size,returned:bills.length,missing,issues,feeCoverage:{net:netCount,gross:grossCount,rebate:rebateCount},api:{fee:netCount?feesNet:null,feeGross:grossCount?feesGross:null,rebates:rebateCount?feesRebate:null,freight:freightCount?freight:null},sheet:sheetTotals,sheetRows:sheet?.length??0,selectedSheetRows,unmatchedSheet,unmatchedGroups,chargeTypes:subtypes,uniqueCharges:unique.size,groups:compareGroups,financialValidated:false};
+}
