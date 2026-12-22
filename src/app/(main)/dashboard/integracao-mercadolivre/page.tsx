@@ -12,7 +12,7 @@ const CATEGORIES = [
 ] as const;
 type Category=(typeof CATEGORIES)[number]["key"];
 type Slot="penkal"|"saopaulo";
-type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null;warning?:string|null};
+type History={category:Category;status:"running"|"success"|"error";last_attempt_at:string;last_success_at:string|null;error_message:string|null;record_count:number;request_count:number;period_from:string|null;period_to:string|null;coverage_start:string|null;completed_days:number;pending_days:number|null;warning?:string|null;full_summary?:{linked:number;planning_count:number;physical_count:number;planning_total:number|null;physical_total:number|null;available:number|null;unavailable:number|null}|null};
 type PendingEmpty={id:string;category:Category;data_day:string|null;created_at:string};
 type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[]};
 type Result={category:Category;message:string;ok:boolean;warning?:boolean};
@@ -150,6 +150,12 @@ export default function IntegrationPage(){
                   <div className="space-y-1 text-xs">
                     <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(history?.last_success_at)}</span></p>
                     {history?.last_success_at&&<p className="text-muted-foreground">{history.record_count.toLocaleString("pt-BR")} registros {history.period_from&&history.period_to?"· "+history.period_from+" a "+history.period_to:""}</p>}
+                    {category.key==="full"&&history?.full_summary&&<div className="space-y-1 text-muted-foreground">
+                      <p>Planejamento: {history.full_summary.planning_total===null?"indisponível":history.full_summary.planning_total.toLocaleString("pt-BR")+" un."} · {history.full_summary.planning_count}/{history.full_summary.linked} inventários</p>
+                      <p>Estoque físico: {history.full_summary.physical_total===null?"indisponível":history.full_summary.physical_total.toLocaleString("pt-BR")+" un."} · {history.full_summary.physical_count}/{history.full_summary.linked} inventários</p>
+                      <p>Aptas para venda: {history.full_summary.available?.toLocaleString("pt-BR")??"indisponível"} · Não disponíveis: {history.full_summary.unavailable?.toLocaleString("pt-BR")??"indisponível"}</p>
+                      <p>Entrada pendente não discriminada pela API de reposição.</p>
+                    </div>}
                     {(category.key==="vendas"||category.key==="publicidade")&&<p className="text-muted-foreground">
                       {history?.completed_days??0} dias concluídos · {history?.pending_days??7} pendentes · Hoje excluído
                     </p>}

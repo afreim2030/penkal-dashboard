@@ -349,72 +349,120 @@ export class ManualReader {
   }
   private async fullStock(seller:string) {
     const path="/marketplace/fbm/sellers/"+seller+"/user-products/replenishment";
-    const rows:RecordData[]=[],seen=new Set<string>(),inventories=new Set<string>();
     const allowed=new Set(["product","sales","stock"]);
     const quantity=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
-    let offset=0,expectedTotal:number|undefined;
     const limit=20;
-    for(;;){
-      const meta={status:0,missing:[] as string[]};
-      const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)},undefined,undefined,meta));
-      if(String(p.seller_id)!==seller)throw new SyncError("Estoque Full: resposta de outra conta ou sem identificação.");
-      const list=array(p.results),paging=obj(p.paging),total=paging.total;
-      if(typeof total!=="number"||!Number.isSafeInteger(total)||total<0||total>MAX_RECORDS||paging.offset!==offset||paging.limit!==limit)throw new SyncError("Estoque Full: paginação inválida (offset "+offset+").");
-      expectedTotal??=total;
-      if(total!==expectedTotal||list.length!==Math.min(limit,total-offset))throw new SyncError("Estoque Full: quantidade ou total divergente na página "+offset+". Estoque anterior preservado.");
-      const warnings=new Map<string,Set<string>>();
-      for(const w of array(p.warnings)){
-        const warning=obj(w),up=id(warning.user_product_id),missing=array(warning.content_missing);
-        if(warning.code!=="partial_content"||warnings.has(up)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m)))throw new SyncError("Estoque Full: aviso parcial desconhecido na página "+offset+".");
-        warnings.set(up,new Set(missing as string[]));
-      }
-      if((meta.status===206)!==(warnings.size>0))throw new SyncError("Estoque Full: resposta parcial sem avisos consistentes.");
-      for(const v of list){
-        let r=obj(v);
-        const identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
-        if(!/^(?:MLBU|U)\d{1,10}$/.test(up)||seen.has(up))throw new SyncError("Estoque Full: identificador de produto inválido ou duplicado.");
-        seen.add(up);
-        let missing=warnings.get(up)??new Set<string>();
-        warnings.delete(up);
-        // A null inventory_id is explicitly documented as not linked to Full.
-        if(!Object.hasOwn(identifiers,"inventory_id"))throw new SyncError("Estoque Full: inventário não identificado para "+up+".");
-        if(identifiers.inventory_id===null){
-          if(r.stock!=null&&!missing.has("stock"))throw new SyncError("Estoque Full: estoque sem inventário para "+up+".");
-          continue;
-        }
-        const inventory=id(identifiers.inventory_id);
-        if(inventories.has(inventory))throw new SyncError("Estoque Full: inventário duplicado "+inventory+".");
-        inventories.add(inventory);
-        // Retry only the affected Full product, once; never treat partial placeholders as zero.
-        if(missing.size){
-          const m={status:0,missing:[] as string[]};
-          const individual=obj(await this.request("/marketplace/fbm/user-products/"+up+"/replenishment",{country:"BR"},undefined,undefined,m));
-          if(m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k))))throw new SyncError("Estoque Full: resposta individual incompleta sem identificação segura para "+up+".");
-          const ii=obj(individual.identifiers);
-          if(id(ii.user_product_id)!==up||id(ii.inventory_id)!==inventory)throw new SyncError("Estoque Full: inventário divergente para "+up+".");
-          // Preserve valid page fields when the individual endpoint omits them.
-          const remain=new Set<string>();
-          for(const key of allowed){
-            if(!m.missing.includes(key)&&individual[key]!=null)r={...r,[key]:individual[key]};
-            else if(missing.has(key)||r[key]==null)remain.add(key);
+    type Entry={row:RecordData;missing:Set<string>};
+    // Collect the listing first, before any individual queries, to reduce drift
+    // in the priority-sorted collection. Retry short/changing pages, and restart
+    // once when membership changes; never accept gaps or duplicate user products.
+    let entries:Entry[]|null=null;
+    let lastIssue="";
+    for(let pass=0;pass<2&&!entries;pass++){
+      const collected:Entry[]=[],seen=new Set<string>();
+      let offset=0,expectedTotal:number|undefined;
+      for(;;){
+        let page:{list:unknown[];total:number;warnings:Map<string,Set<string>>}|null=null;
+        for(let attempt=0;attempt<2;attempt++){
+          const meta={status:0,missing:[] as string[]};
+          const p=obj(await this.request(path,{country:"BR",limit:String(limit),offset:String(offset)},undefined,undefined,meta));
+          if(String(p.seller_id)!==seller)throw new SyncError("Estoque Full: resposta de outra conta ou sem identificação.");
+          const list=array(p.results),paging=obj(p.paging),total=paging.total;
+          if(!quantity(total)||total>MAX_RECORDS||paging.offset!==offset||paging.limit!==limit)throw new SyncError("Estoque Full: paginação inválida (offset "+offset+").");
+          const warnings=new Map<string,Set<string>>();
+          for(const w of array(p.warnings)){
+            const warning=obj(w),up=id(warning.user_product_id),missing=array(warning.content_missing);
+            if(warning.code!=="partial_content"||warnings.has(up)||!missing.length||missing.some(m=>typeof m!=="string"||!allowed.has(m)))throw new SyncError("Estoque Full: aviso parcial desconhecido na página "+offset+".");
+            warnings.set(up,new Set(missing as string[]));
           }
-          missing=remain;
+          if((meta.status===206)!==(warnings.size>0))throw new SyncError("Estoque Full: resposta parcial sem avisos consistentes.");
+          const pageIds=list.map(v=>id(obj(obj(v).identifiers).user_product_id));
+          if(pageIds.some(up=>!/^(?:MLBU|U)\d{1,10}$/.test(up)))throw new SyncError("Estoque Full: identificador inválido na página "+offset+".");
+          const duplicated=new Set(pageIds).size!==pageIds.length||pageIds.some(up=>seen.has(up));
+          const expected=Math.min(limit,Math.max(0,total-offset));
+          const totalChanged=expectedTotal!==undefined&&total!==expectedTotal;
+          // A short page can be traversed by its actual length because offset
+          // counts skipped products, not page numbers. Require every ID unique,
+          // unchanged collection total, and exactly total IDs at completion.
+          const invalid=totalChanged||duplicated||offset>total||list.length>expected||(list.length===0&&offset<total);
+          lastIssue="offset "+offset+", recebidos "+list.length+", esperados "+expected+", total "+total+", total inicial "+(expectedTotal??total)+(duplicated?", IDs repetidos":"");
+          if(invalid)continue;
+          if(list.length<expected&&attempt===0)continue;
+          for(const up of warnings.keys())if(!pageIds.includes(up))throw new SyncError("Estoque Full: aviso sem produto correspondente na página "+offset+".");
+          page={list,total,warnings};break;
         }
-        let inventoryStock:RecordData|null=null;
-        if(missing.has("stock")||r.stock==null||!quantity(obj(r.stock).total_stock)){
-          const stock=obj(await this.request("/inventories/"+inventory+"/stock/fulfillment",{}));
+        if(!page)break;
+        expectedTotal??=page.total;
+        for(const v of page.list){
+          const row=obj(v),up=id(obj(row.identifiers).user_product_id);
+          seen.add(up);collected.push({row,missing:page.warnings.get(up)??new Set<string>()});
+        }
+        offset+=page.list.length;
+        if(offset===expectedTotal){
+          if(seen.size!==expectedTotal)throw new SyncError("Estoque Full: total de identificadores divergente.");
+          entries=collected;break;
+        }
+      }
+    }
+    if(!entries)throw new SyncError("Estoque Full: paginação inconsistente após nova tentativa ("+lastIssue+"). Estoque anterior preservado.");
+    const rows:RecordData[]=[],inventories=new Set<string>();
+    const linked=entries.filter(({row})=>obj(row.identifiers).inventory_id!=null).length;
+    for(const entry of entries){
+      let r=entry.row,missing=entry.missing;
+      const identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
+      if(!Object.hasOwn(identifiers,"inventory_id"))throw new SyncError("Estoque Full: inventário não identificado para "+up+".");
+      if(identifiers.inventory_id===null){
+        if(r.stock!=null&&!missing.has("stock"))throw new SyncError("Estoque Full: estoque sem inventário para "+up+".");
+        continue;
+      }
+      const inventory=id(identifiers.inventory_id);
+      if(inventories.has(inventory))throw new SyncError("Estoque Full: inventário duplicado "+inventory+".");
+      inventories.add(inventory);
+      // Optional product/sales fields need not trigger extra requests; retry
+      // incomplete planning stock once, and keep absent fields explicitly null.
+      if(missing.has("stock")||r.stock==null||!quantity(obj(r.stock).total_stock)){
+        const m={status:0,missing:[] as string[]};
+        const individual=obj(await this.request("/marketplace/fbm/user-products/"+up+"/replenishment",{country:"BR"},undefined,undefined,m));
+        if(m.status===206&&(!m.missing.length||m.missing.some(k=>!allowed.has(k))))throw new SyncError("Estoque Full: resposta individual incompleta sem identificação segura para "+up+".");
+        const ii=obj(individual.identifiers);
+        if(id(ii.user_product_id)!==up||id(ii.inventory_id)!==inventory)throw new SyncError("Estoque Full: inventário divergente para "+up+".");
+        const remain=new Set<string>();
+        for(const key of allowed){
+          if(!m.missing.includes(key)&&individual[key]!=null)r={...r,[key]:individual[key]};
+          else if(missing.has(key)||r[key]==null)remain.add(key);
+        }
+        missing=remain;
+      }
+      const planningTotal=!missing.has("stock")&&r.stock!=null&&quantity(obj(r.stock).total_stock)?obj(r.stock).total_stock as number:null;
+      if(planningTotal===null)missing.add("stock");
+      // Physical inventory and planning stock have distinct meanings. Query
+      // positive/unknown planning stock, and all zero-stock linked items in
+      // small catalogs. Large historical zero-stock catalogs are not queried
+      // individually merely to verify optional physical breakdowns.
+      let inventoryStock:RecordData|null=null;
+      if(planningTotal===null||planningTotal>0||linked<=60){
+        let stock:RecordData|null=null;
+        try { stock=obj(await this.request("/inventories/"+inventory+"/stock/fulfillment",{})); }
+        catch(e){
+          // A pending/never-received inventory may not exist in warehouse stock.
+          // Keep verified planning data, but do not create a physical zero.
+          if(planningTotal===null||!(e instanceof SyncError)||!e.message.includes("HTTP 404."))throw e;
+          missing.add("inventory_stock");
+        }
+        if(stock){
           if(id(stock.inventory_id)!==inventory||!quantity(stock.total)||!quantity(stock.available_quantity)||!quantity(stock.not_available_quantity)||stock.total!==stock.available_quantity+stock.not_available_quantity)throw new SyncError("Estoque Full: quantidade de inventário inválida para "+up+". Nenhum estoque incompleto foi salvo.");
           inventoryStock=fields(stock,["inventory_id","total","available_quantity","not_available_quantity","not_available_detail","external_references"]);
-          missing.add("stock");
         }
-        for(const k of ["product","sales"])if(r[k]==null)missing.add(k);
-        const result=fields(r,["identifiers","product","stock","sales","recommendation","eligibility_benefits"]);
-        for(const k of missing)result[k]=null;
-        rows.push({...result,inventory_stock:inventoryStock,missing_fields:[...missing],stock_source:inventoryStock?"inventory":"replenishment"});
-      }
-      if(warnings.size)throw new SyncError("Estoque Full: aviso sem produto correspondente na página "+offset+".");
-      offset+=list.length;
-      if(offset===total)break;
+      }else missing.add("inventory_stock");
+      for(const k of ["product","sales"])if(r[k]==null)missing.add(k);
+      const result=fields(r,["identifiers","product","stock","sales","recommendation","eligibility_benefits"]);
+      for(const k of missing)if(k!=="inventory_stock")result[k]=null;
+      rows.push({...result,inventory_stock:inventoryStock,missing_fields:[...missing],stock_source:planningTotal===null?"inventory":"replenishment",
+        planning_total:planningTotal,physical_total:inventoryStock?.total??null,available_quantity:inventoryStock?.available_quantity??null,
+        not_available_quantity:inventoryStock?.not_available_quantity??null,
+        // The documented planner total also includes transfers and recoverable
+        // restricted stock, so its difference from available is NOT inbound.
+        pending_inbound:null});
     }
     return rows;
   }

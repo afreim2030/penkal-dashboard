@@ -18,11 +18,22 @@ async function authorizedAccounts() {
   return {user,accounts:(data??[]).filter(a=>belongsToSlot(a.name,"penkal")||belongsToSlot(a.name,"saopaulo"))};
 }
 
+function fullSummary(rows:unknown) {
+  if(!Array.isArray(rows)||!rows.length||!rows.some(r=>r&&typeof r==="object"&&Object.hasOwn(r,"planning_total")))return null;
+  const valid=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
+  const planning=rows.filter(r=>r&&valid(r.planning_total));
+  const physical=rows.filter(r=>r&&valid(r.physical_total)&&valid(r.available_quantity)&&valid(r.not_available_quantity));
+  return {linked:rows.length,planning_count:planning.length,physical_count:physical.length,
+    planning_total:planning.length?planning.reduce((n,r)=>n+r.planning_total,0):null,
+    physical_total:physical.length?physical.reduce((n,r)=>n+r.physical_total,0):null,
+    available:physical.length?physical.reduce((n,r)=>n+r.available_quantity,0):null,
+    unavailable:physical.length?physical.reduce((n,r)=>n+r.not_available_quantity,0):null};
+}
 function fullWarning(rows:unknown):string|null {
   if(!Array.isArray(rows))return null;
   const incomplete=rows.filter(r=>r&&typeof r==="object"&&Array.isArray(r.missing_fields)&&r.missing_fields.length>0).length;
   const fallback=rows.filter(r=>r&&typeof r==="object"&&r.stock_source==="inventory").length;
-  return incomplete?incomplete+" produto(s) com dados complementares indisponíveis; campos ausentes não são zero."+(fallback?" Estoque de "+fallback+" confirmado pelo inventário Full.":""):null;
+  return incomplete?incomplete+" produto(s) com dados complementares indisponíveis; campos ausentes não são zero."+(fallback?" Estoque físico de "+fallback+" conferido, mas total de planejamento indisponível.":""):null;
 }
 
 export async function GET() {
@@ -51,9 +62,10 @@ export async function GET() {
           const closed=h.category==="vendas"||h.category==="publicidade";
           const days=h.coverage_start?Math.max(0,Math.floor((Date.parse(lastClosedDay())-Date.parse(h.coverage_start))/86400000)+1-(h.completed_days??0)):7;
           const pending=closed?days:null;
-          const warning=h.category==="full"?fullWarning(fullSnapshots.data?.find(f=>f.account_id===a.id)?.snapshot):null;
+          const snapshot=h.category==="full"?fullSnapshots.data?.find(f=>f.account_id===a.id)?.snapshot:null;
+          const warning=fullWarning(snapshot),full_summary=fullSummary(snapshot);
           return h.status==="running"&&(!lock||lock.category!==h.category)?
-            {...h,pending_days:pending,status:"error",error_message:"Execução interrompida. Dias concluídos preservados. Você pode tentar novamente."}:{...h,pending_days:pending,warning};
+            {...h,pending_days:pending,status:"error",error_message:"Execução interrompida. Dias concluídos preservados. Você pode tentar novamente."}:{...h,pending_days:pending,warning,full_summary};
         })};
     })});
   } catch { return json({error:"Não foi possível consultar a integração."},503); }
