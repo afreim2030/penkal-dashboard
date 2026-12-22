@@ -47,11 +47,34 @@ export async function POST(req:NextRequest){
    }
   }
   const reader=new ManualReader(conn as Connection);await reader.authorize();
-  const bills:Bill[]=[];const batches:string[]=[];
+  const bills:Bill[]=[];const batches:string[]=[];let includeSeller=false;
   for(let offset=0;offset<ids.length;offset+=30){
    const batch=ids.slice(offset,offset+30) as string[];
-   try{const raw=await reader.diagnosticFinancialGet(batch);bills.push(...parseBilling(raw,batch));}
-   catch(e){if(e instanceof SyncError)throw e;batches.push("Lote "+(offset/30+1)+": "+(e instanceof Error?e.message:"Resposta financeira não reconhecida."));break;}
+   try{
+    let raw:unknown;
+    try{raw=await reader.diagnosticFinancialGet(batch,includeSeller);}
+    catch(e){
+     if(offset===0&&e instanceof SyncError&&e.message.includes("HTTP 400")&&e.message.includes("seller_id")&&e.message.includes("obrigatório/ausente")){
+      includeSeller=true;raw=await reader.diagnosticFinancialGet(batch,true);
+     }else throw e;
+    }
+    bills.push(...parseBilling(raw,batch));
+   }catch(e){
+    if(e instanceof SyncError){
+     if(!e.message.includes("HTTP 400")||offset!==0||batch.length===1)throw e;
+     // One documented single-order request distinguishes rejected batches from unavailable resource.
+     try{
+      const single=await reader.diagnosticFinancialGet(batch.slice(0,1),includeSeller);
+      bills.push(...parseBilling(single,batch.slice(0,1)));
+      batches.push("Consulta em lote rejeitada: "+e.message+" Consulta individual de controle aceita; diagnóstico parcial, sem consultar os demais pedidos.");
+     }catch(probe){
+      const reason=probe instanceof SyncError?probe.message:"Formato do retorno individual não reconhecido.";
+      throw new SyncError("Lote de "+batch.length+" pedidos: "+e.message+" Controle de 1 pedido: "+reason+" Nenhum relatório alterado.");
+     }
+     break;
+    }
+    batches.push("Lote "+(offset/30+1)+": "+(e instanceof Error?e.message:"Resposta financeira não reconhecida."));break;
+   }
   }
   return json({ok:true,day,requests:reader.calls,batches,report:compareFinancial(snapshot,bills,sheet)});
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}

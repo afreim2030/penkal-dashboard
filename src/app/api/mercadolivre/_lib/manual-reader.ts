@@ -117,6 +117,33 @@ async function fullBadRequest(response:Response) {
  }catch{return "causa não informada";}
 }
 
+// Billing errors may contain order/buyer identifiers. Extract only known, fixed labels.
+async function financialBadRequest(response:Response) {
+ const stream=response.body?.getReader();
+ if(!stream)return "motivo não informado";
+ const chunks:Uint8Array[]=[];let size=0;
+ try{
+  while(true){const {done,value}=await stream.read();if(done)break;size+=value.length;if(size>16384){await stream.cancel();return "resposta de erro acima do limite";}chunks.push(value);}
+  const payload=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const info=obj(payload);
+  const hints=JSON.stringify([info.message,info.error,info.code,info.type,info.cause,info.details]).toLowerCase();
+  const fields=["order_ids","order_id","pack_id","seller_id","sort_by","order_by","document_type","limit","offset","group","site_id"].filter(k=>new RegExp("\\b"+k+"\\b").test(hints));
+  const code=[info.type,info.error,info.code].find(v=>typeof v==="string"&&["bad_request","bad_request_error","invalid_request","validation_error","invalid_parameter","invalid_params","invalid_order_ids","invalid_order_id","invalid_seller_id","missing_parameter","missing_required_parameter","order_not_found","not_found","invalid_group","invalid_pack_id"].includes(v.toLowerCase()));
+  const reasons=[
+    [/missing|required|mandatory|must be provided|obrigat|required field|requerido|obligatorio/,"parâmetro obrigatório/ausente"],
+    [/too many|maximum|max allowed|exceed|at most|limite|cantidad máxima/,"limite de quantidade"],
+    [/format|parse|numeric|number|integer|comma|separat|malformed|formato/,"formato/identificador inválido"],
+    [/not found|does not exist|no existe|não encontrado|not exist/,"registro não localizado"],
+    [/seller|merchant|seller_id|user_id/,"identificação do vendedor"],
+    [/permission|not allowed|forbidden|access denied|unauthorized|not authorized|permis/,"restrição de acesso"],
+    [/date|period|fecha|período/,"data/período"],
+    [/invalid|not valid|inválid|incorrect/,"parâmetro inválido"]
+  ] as const;
+  const labels=reasons.filter(([pattern])=>pattern.test(hints)).map(([,label])=>label);
+  return [typeof code==="string"?code.toLowerCase():null,fields.length?"campos: "+fields.join(", "):null,labels.length?"indícios: "+labels.join("; "):null].filter(Boolean).join(" · ")||"motivo não reconhecido no retorno";
+ }catch{return "motivo não informado";}
+}
+
 export class ManualReader {
   calls = 0;
   fullDiagnostic: {listed:number;unresolved:{up:string;reason:string}[];inventories:RecordData[];inventory_completed:boolean}|null=null;
@@ -133,6 +160,11 @@ export class ManualReader {
     const url = new URL(path, API);
     if (url.origin !== API) throw new SyncError("Recurso inválido.");
     url.search = new URLSearchParams(params).toString();
+    // The billing API documents a literal comma-separated list. Only unescape validated digits/commas here.
+    if(path==="/billing/integration/group/ML/order/details"&&/^\d+(,\d+)*$/.test(params.order_ids??"")){
+      url.searchParams.delete("order_ids");
+      url.search+=(url.search?"&":"?")+"order_ids="+params.order_ids;
+    }
     const headers: Record<string,string> = {Accept:"application/json"};
     if (form) headers["Content-Type"]="application/x-www-form-urlencoded";
     else headers.Authorization="Bearer "+this.token;
@@ -148,6 +180,7 @@ export class ManualReader {
       const code=await forbiddenCode(response);
       throw new SyncError(resourceName(path)+": acesso negado (403) pelo Mercado Livre. Código: "+(code??"não informado")+". Escopos básicos do token: "+this.scopeSummary+". Revise as permissões no DevCenter.");
     }
+    if(response.status===400&&path==="/billing/integration/group/ML/order/details") throw new SyncError("Financeiro: HTTP 400 ("+await financialBadRequest(response)+").");
     if(response.status===400&&path.includes("/replenishment")) throw new SyncError("Estoque Full: HTTP 400 ("+await fullBadRequest(response)+"). Confira o recurso e os parâmetros. Dados anteriores preservados.");
     const fullPartialAllowed=!!fullMeta&&!form&&/^\/marketplace\/fbm\/(?:sellers\/\d+\/user-products|user-products\/(?:MLBU|U)\d{1,10})\/replenishment$/.test(path);
     if(fullMeta){fullMeta.status=response.status;fullMeta.missing=(response.headers.get("X-Content-Missing")??"").split(",").map(s=>s.trim()).filter(Boolean);}
@@ -345,9 +378,9 @@ export class ManualReader {
       }
     return rows;
   }
-  async diagnosticFinancialGet(orderIds:string[]) {
+  async diagnosticFinancialGet(orderIds:string[],includeSeller=false) {
     if(!orderIds.length||orderIds.length>30||new Set(orderIds).size!==orderIds.length||orderIds.some(v=>!/^\d{1,20}$/.test(v))) throw new SyncError("Lote financeiro inválido.");
-    return this.request("/billing/integration/group/ML/order/details",{order_ids:orderIds.join(",")});
+    return this.request("/billing/integration/group/ML/order/details",{order_ids:orderIds.join(","),...(includeSeller?{seller_id:id(this.connection.seller_id)}:{})});
   }
   async diagnosticAdsGet(path:string,params:Record<string,string>={}) {
     if(path==="/advertising/advertisers") return this.request(path,{product_id:"PADS"},"1");
