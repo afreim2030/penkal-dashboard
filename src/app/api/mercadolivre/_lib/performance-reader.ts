@@ -46,7 +46,7 @@ export function parseVisits(raw:unknown,ids:string[],from:string,to:string){
  for(const entry of Array.isArray(raw)?raw:[raw]){
   const v=obj(entry),key=mlb(v.item_id);
   if(!ids.includes(key)||out.has(key)||typeof v.total_visits!=="number"||!Number.isSafeInteger(v.total_visits)||v.total_visits<0||
-    typeof v.date_from!=="string"||v.date_from.slice(0,10)!==from||typeof v.date_to!=="string"||v.date_to.slice(0,10)!==nextDay(to))throw new SyncError("Visitas retornaram período ou anúncio divergente. Nenhum zero foi presumido.");
+    typeof v.date_from!=="string"||v.date_from.slice(0,10)!==from||typeof v.date_to!=="string"||v.date_to.slice(0,10)!==to)throw new SyncError("Visitas retornaram período ou anúncio divergente. Nenhum zero foi presumido.");
   out.set(key,v.total_visits);
  }
  if(out.size!==ids.length)throw new SyncError("Visitas incompletas; o lote foi preservado para nova tentativa.");
@@ -103,11 +103,12 @@ export async function performanceBatch(reader:ManualReader,items:Sale[],from:str
  }
  if(meta.size!==ids.length)throw new SyncError("Metadados incompletos: "+meta.size+"/"+ids.length+" anúncios. Lote não salvo.");
  // The current Visits API allows only one item in ids for a date range.
+ // Both dates are inclusive: the 18/12 real-account diagnostic matched all 10 official report rows.
  // Validate each individual response; a missing item is never treated as zero.
  const visits=new Map<string,number>();
  for(const key of ids){
   try{
-   const result=parseVisits(await reader.performanceGet("/items/visits",{ids:key,date_from:from,date_to:nextDay(to)}),[key],from,to);
+   const result=parseVisits(await reader.performanceGet("/items/visits",{ids:key,date_from:from,date_to:to}),[key],from,to);
    visits.set(key,result.get(key)!);
   }catch(e){
    if(e instanceof SyncError)throw new SyncError("Visitas ("+key+"): "+e.message);
