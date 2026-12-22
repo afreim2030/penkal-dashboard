@@ -1,0 +1,1 @@
+alter table public.mercado_livre_ads_diagnostics drop constraint mercado_livre_ads_diagnostics_pkey, add constraint mercado_livre_ads_diagnostics_pkey primary key (account_id,day);
