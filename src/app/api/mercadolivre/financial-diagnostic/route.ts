@@ -56,7 +56,7 @@ export async function POST(req:NextRequest){
    try{
     if(typeof token!=="string"||token.length>340000)throw new Error();
     const state=decrypt(token,config.encryptionKey,purpose) as {day:string;fingerprint:string;expires:number;progress:BillingProgress};
-    if(state.day!==day||state.fingerprint!==fingerprint||state.expires<Date.now()||!state.progress||state.progress.detailIds.length>=state.progress.total)throw new Error();
+    if(state.day!==day||state.fingerprint!==fingerprint||state.expires<Date.now()||!state.progress||(state.progress.detailIds.length>=state.progress.total&&!state.progress.needsEndCheck))throw new Error();
     previous=state.progress;
    }catch{throw new SyncError("Continuação inválida ou expirada. Inicie o diagnóstico novamente.");}
   }
@@ -65,11 +65,11 @@ export async function POST(req:NextRequest){
   const monthlyPayload=await reader.diagnosticFinancialPeriod(day,sample,previous?.cursor??"0");
   let progress:BillingProgress;
   try{progress=accumulateBilling(previous,parseMonthlyBilling(monthlyPayload,sample),reader.calls);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
-  const complete=progress.detailIds.length===progress.total;
+  const complete=progress.detailIds.length===progress.total&&!progress.needsEndCheck;
   const nextToken=!complete?encrypt({day,fingerprint,expires:Date.now()+2*3600000,progress},config.encryptionKey,purpose):null;
   if(nextToken&&nextToken.length>340000)throw new SyncError("A amostra excedeu o limite seguro de continuação. Nenhum relatório alterado.");
-  const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Notas de crédito não solicitadas.",...(!complete?["Paginação parcial: consulte a próxima página manualmente."]:[]),...progress.issues];
-  return json({ok:true,day,requests:progress.requests,pages:progress.pages,batches,sampleCount:sample.length,periodRows:progress.detailIds.length,periodTotal:progress.total,continuation:nextToken,report:compareFinancial(snapshot,progress.bills,sheet,complete&&progress.issues.length===0)});
+  const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Notas de crédito não solicitadas.",...(!complete?[progress.detailIds.length===progress.total?"Total inicial alcançado, mas a API alterou o contador: confirme o fim da paginação manualmente.":"Paginação parcial: consulte a próxima página manualmente."]:[]),...progress.issues];
+  return json({ok:true,day,requests:progress.requests,pages:progress.pages,batches,sampleCount:sample.length,periodRows:progress.detailIds.length,periodTotal:progress.total,pageTotals:progress.pageTotals,continuation:nextToken,report:compareFinancial(snapshot,progress.bills,sheet,complete&&progress.issues.length===0)});
 
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}
  finally{if(lock&&accountId)await db.from("mercado_livre_manual_locks").delete().eq("account_id",accountId).eq("run_id",lock);}
