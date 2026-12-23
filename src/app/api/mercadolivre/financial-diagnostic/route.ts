@@ -53,7 +53,7 @@ export async function POST(req:NextRequest){
   let parsed:ReturnType<typeof parseMonthlyBilling>;
   try{parsed=parseMonthlyBilling(monthlyPayload,sample);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
   const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Uma consulta de faturamento; notas de crédito e demais páginas não foram solicitadas.",...parsed.issues];
-  return json({ok:true,day,requests:reader.calls,batches,sampleCount:sample.length,periodRows:parsed.received,periodTotal:parsed.total,report:compareFinancial(snapshot,parsed.bills,sheet)});
+  return json({ok:true,day,requests:reader.calls,batches,sampleCount:sample.length,periodRows:parsed.received,periodTotal:parsed.total,report:compareFinancial(snapshot,parsed.bills,sheet,parsed.total!==null&&parsed.total===parsed.received&&parsed.received<150&&parsed.issues.length===0)});
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}
  finally{if(lock&&accountId)await db.from("mercado_livre_manual_locks").delete().eq("account_id",accountId).eq("run_id",lock);}
 }
