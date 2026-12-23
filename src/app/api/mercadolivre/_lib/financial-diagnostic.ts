@@ -148,6 +148,7 @@ export function parseMonthlyBilling(payload:unknown,requested:string[]){
 
 export type BillingProgress={bills:Bill[];detailIds:string[];total:number;issues:string[];cursor:string;pages:number;requests:number};
 export function accumulateBilling(previous:BillingProgress|null,page:ReturnType<typeof parseMonthlyBilling>,calls:number):BillingProgress {
+ if(!previous&&page.total===0&&page.received===0)throw new Error("O Mercado Livre retornou zero cobranças para pedidos existentes. Resultado não validado. Aguarde antes de testar novamente.");
  if(page.total===null||page.total>5000||(previous&&page.total!==previous.total))throw new Error("Total da amostra ausente ou alterado entre páginas. Reinicie o diagnóstico.");
  const detailIds=[...(previous?.detailIds??[]),...page.detailIds];
  if(new Set(detailIds).size!==detailIds.length||detailIds.length>page.total||page.received!==page.detailIds.length)throw new Error("Cobranças duplicadas ou total inconsistente. Reinicie o diagnóstico.");
