@@ -182,3 +182,23 @@ export function accumulateBilling(previous:BillingProgress|null,page:ReturnType<
  }
  return {bills:[...byId.values()],detailIds,total,issues,needsEndCheck,pageTotals,cursor:page.lastId??previous?.cursor??"0",pages:(previous?.pages??0)+1,requests:(previous?.requests??0)+calls};
 }
+
+ // A small sample reduces the size of each billing response. Never split a
+ // package: one freight charge can cover more than one order.
+export function selectFinancialSample(snapshot:unknown[],limit=10):string[] {
+ const groups=new Map<string,string[]>();
+ const seen=new Set<string>();
+ for(const raw of snapshot){
+  const row=object(raw),id=identifier(row.id);
+  if(!id||seen.has(id))throw new Error("Identificação dos pedidos salvos inconsistente.");
+  seen.add(id);const key=identifier(row.pack_id)??id;
+  const list=groups.get(key)??[];list.push(id);groups.set(key,list);
+ }
+ const selected:string[]=[];
+ for(const group of groups.values()){
+  if(selected.length+group.length<=limit)selected.push(...group);
+  if(selected.length===limit)break;
+ }
+ if(!selected.length)throw new Error("Nenhum pacote completo cabe na amostra reduzida.");
+ return selected;
+}
