@@ -146,13 +146,27 @@ export function parseMonthlyBilling(payload:unknown,requested:string[]){
  return {bills,issues,received:p.results.length,total,detailIds,lastId:identifier(p.last_id)};
 }
 
-export type BillingProgress={bills:Bill[];detailIds:string[];total:number;issues:string[];cursor:string;pages:number;requests:number};
+export type BillingProgress={bills:Bill[];detailIds:string[];total:number;issues:string[];cursor:string;pages:number;requests:number;needsEndCheck?:boolean;pageTotals?:{page:number;reported:number|null;received:number}[]};
 export function accumulateBilling(previous:BillingProgress|null,page:ReturnType<typeof parseMonthlyBilling>,calls:number):BillingProgress {
  if(!previous&&page.total===0&&page.received===0)throw new Error("O Mercado Livre retornou zero cobranças para pedidos existentes. Resultado não validado. Aguarde antes de testar novamente.");
- if(page.total===null||page.total>5000||(previous&&page.total!==previous.total))throw new Error("Total da amostra ausente ou alterado entre páginas. Reinicie o diagnóstico.");
+ const total=previous?.total??page.total;
+ if(total===null||total>5000||total<0)throw new Error("Total inicial da amostra ausente ou inválido. Nenhuma cobertura confirmada.");
+ const before=previous?.detailIds.length??0;
+ const remaining=total-before;
+ const pageInfo=" (inicial "+total+", acumulado "+before+", total da página "+(page.total??"ausente")+", recebidos "+page.received+").";
  const detailIds=[...(previous?.detailIds??[]),...page.detailIds];
- if(new Set(detailIds).size!==detailIds.length||detailIds.length>page.total||page.received!==page.detailIds.length)throw new Error("Cobranças duplicadas ou total inconsistente. Reinicie o diagnóstico.");
- if(detailIds.length<page.total&&(!page.received||!page.lastId||BigInt(page.lastId)<=BigInt(previous?.cursor??"0")))throw new Error("A API não forneceu um cursor válido para continuar. Nenhuma cobertura confirmada.");
+ if(new Set(detailIds).size!==detailIds.length||detailIds.length>total||page.received!==page.detailIds.length)throw new Error("Cobranças duplicadas ou total inconsistente"+pageInfo);
+ // Some cursor responses report the remaining count rather than the initial
+ // count. Never replace the original expected count or accept incomplete data.
+ const recognized=page.total===total||page.total===remaining;
+ let needsEndCheck=Boolean(previous?.needsEndCheck||!recognized);
+ if(page.received===0){
+  if(before!==total)throw new Error("A API encerrou a paginação antes do total esperado"+pageInfo+" Nenhum resultado validado.");
+  needsEndCheck=false;
+ }else if(detailIds.length<total||needsEndCheck){
+  if(!page.lastId||BigInt(page.lastId)<=BigInt(previous?.cursor??"0"))throw new Error("A API não forneceu um cursor válido para continuar"+pageInfo);
+ }
+ const pageTotals=[...(previous?.pageTotals??(previous?[{page:previous.pages,reported:previous.total,received:before}]:[])),{page:(previous?.pages??0)+1,reported:page.total,received:page.received}];
  const byId=new Map<string,Bill>((previous?.bills??[]).map(b=>[b.id,b]));
  const issues=[...(previous?.issues??[]),...page.issues];
  for(const b of page.bills){
@@ -166,5 +180,5 @@ export function accumulateBilling(previous:BillingProgress|null,page:ReturnType<
   }
   byId.set(b.id,{...old,fee,charges:[...old.charges,...b.charges],issues:[...new Set([...old.issues,...b.issues])].filter(x=>x!=="Tarifa líquida não informada."||fee.net===null)});
  }
- return {bills:[...byId.values()],detailIds,total:page.total,issues,cursor:page.lastId??previous?.cursor??"0",pages:(previous?.pages??0)+1,requests:(previous?.requests??0)+calls};
+ return {bills:[...byId.values()],detailIds,total,issues,needsEndCheck,pageTotals,cursor:page.lastId??previous?.cursor??"0",pages:(previous?.pages??0)+1,requests:(previous?.requests??0)+calls};
 }
