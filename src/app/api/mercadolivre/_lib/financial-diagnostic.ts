@@ -43,9 +43,9 @@ export function compareFinancial(snapshot:unknown[],bills:Bill[],sheet:Row[]|nul
   for(const l of lines){const q=Number(l.quantity),price=cents(l.unit_price),f=cents(l.sale_fee);if(!Number.isSafeInteger(q)||q<1||price===null)throw new Error("Item salvo inválido.");gross+=q*price;fee=fee===null||f===null?null:fee+q*f;}
   orderMap.set(id,{group:identifier(o.pack_id)??id,sku,gross,fee});
  }
- const groups=new Map<string,{id:string;skus:Set<string>;orders:number;received:number;apiFee:number|null;originalFee:number|null;sheetFee:number|null;sheetRows:number;orderIds:string[];sheetFreight:number|null;sheetFreightGross:number;sheetFreightRevenue:number;sheetFreightOther:number;sheetFreightRows:number;apiFreightGross:number|null;apiFreightBonus:number|null;freightCharges:Charge[];freightAmbiguous:boolean}>();
+ const groups=new Map<string,{id:string;skus:Set<string>;orders:number;received:number;apiFee:number|null;originalFee:number|null;sheetFee:number|null;sheetRows:number;orderIds:string[];sheetFreight:number|null;sheetFreightGross:number;sheetFreightRevenue:number;sheetFreightOther:number;sheetFreightRows:number;sheetFreightGrossRows:number;apiFreightGross:number|null;apiFreightBonus:number|null;freightCharges:Charge[];freightAmbiguous:boolean}>();
  for(const [orderId,o] of orderMap){
-  const g:NonNullable<ReturnType<typeof groups.get>>=groups.get(o.group)??{id:o.group,skus:new Set<string>(),orders:0,received:0,apiFee:0,originalFee:0,sheetFee:null,sheetRows:0,orderIds:[],sheetFreight:null,sheetFreightGross:0,sheetFreightRevenue:0,sheetFreightOther:0,sheetFreightRows:0,apiFreightGross:null,apiFreightBonus:null,freightCharges:[],freightAmbiguous:false};
+  const g:NonNullable<ReturnType<typeof groups.get>>=groups.get(o.group)??{id:o.group,skus:new Set<string>(),orders:0,received:0,apiFee:0,originalFee:0,sheetFee:null,sheetRows:0,orderIds:[],sheetFreight:null,sheetFreightGross:0,sheetFreightRevenue:0,sheetFreightOther:0,sheetFreightRows:0,sheetFreightGrossRows:0,apiFreightGross:null,apiFreightBonus:null,freightCharges:[],freightAmbiguous:false};
   g.orderIds.push(orderId);g.orders++;o.sku.forEach(s=>g.skus.add(s));g.originalFee=g.originalFee===null||o.fee===null?null:g.originalFee+o.fee;groups.set(o.group,g);
  }
  let feesGross=0,feesNet=0,feesRebate=0,netCount=0,grossCount=0,rebateCount=0;const issues:string[]=[],unique=new Map<string,Charge>();
@@ -93,16 +93,16 @@ export function compareFinancial(snapshot:unknown[],bills:Bill[],sheet:Row[]|nul
    const g=key?groups.get(key):null;
    if(!g){unmatchedSheet++;continue;}
    g.sheetFee=g.sheetRows===0?v.fee:g.sheetFee===null||v.fee===null?null:g.sheetFee+v.fee;g.sheetRows++;
-   if(["shipping_fee","shipping_revenue","exchange_shipping_cost","declared_dimensions_shipping_cost","dimensions_difference_cost"].some(k=>cents(r[k])!==null)){g.sheetFreightRows++;g.sheetFreight=(g.sheetFreight??0)+v.freight;g.sheetFreightGross+=v.freightGross;g.sheetFreightRevenue+=v.freightRevenue;g.sheetFreightOther+=v.freightOther;}
+   if(["shipping_fee","shipping_revenue","exchange_shipping_cost","declared_dimensions_shipping_cost","dimensions_difference_cost"].some(k=>cents(r[k])!==null)){g.sheetFreightRows++;if(cents(r.shipping_fee)!==null)g.sheetFreightGrossRows++;g.sheetFreight=(g.sheetFreight??0)+v.freight;g.sheetFreightGross+=v.freightGross;g.sheetFreightRevenue+=v.freightRevenue;g.sheetFreightOther+=v.freightOther;}
   }
   unmatchedGroups=[...groups.values()].filter(g=>g.sheetRows===0).length;
  }
  const compareGroups=[...groups.values()].map(g=>{
   const apiFreight=g.apiFreightGross===null?null:g.apiFreightGross-(g.apiFreightBonus??0);
   const sheetFreight=g.sheetRows>0&&g.sheetRows===g.sheetFreightRows?g.sheetFreight:null;
-  return {...g,skus:[...g.skus],sheetFreight,difference:g.apiFee===null||g.sheetFee===null?null:g.apiFee-g.sheetFee,apiFreight,freightDifference:!freightPageComplete||g.received!==g.orders||g.freightAmbiguous||apiFreight===null||sheetFreight===null?null:apiFreight-sheetFreight};
+  return {...g,skus:[...g.skus],sheetFreight,difference:g.apiFee===null||g.sheetFee===null?null:g.apiFee-g.sheetFee,apiFreight,freightDifference:!freightPageComplete||g.received!==g.orders||g.freightAmbiguous||g.apiFreightGross===null||sheetFreight===null||g.sheetFreightGrossRows!==g.sheetRows?null:g.apiFreightGross-g.sheetFreightGross};
  });
- const sampled=compareGroups.filter(g=>g.received>0);const comparable=sampled.filter(g=>g.freightDifference!==null);const freightComparison={pageComplete:freightPageComplete,sampleGroups:sampled.length,comparableGroups:comparable.length,divergentGroups:comparable.filter(g=>g.freightDifference!==0).length,apiTotal:comparable.length?comparable.reduce((s,g)=>s+g.apiFreight!,0):null,sheetTotal:comparable.length?comparable.reduce((s,g)=>s+g.sheetFreight!,0):null,unallocated:unallocatedFreight};
+ const sampled=compareGroups.filter(g=>g.received>0);const comparable=sampled.filter(g=>g.freightDifference!==null);const freightComparison={pageComplete:freightPageComplete,sampleGroups:sampled.length,comparableGroups:comparable.length,divergentGroups:comparable.filter(g=>g.freightDifference!==0).length,apiTotal:comparable.length?comparable.reduce((s,g)=>s+g.apiFreightGross!,0):null,sheetTotal:comparable.length?comparable.reduce((s,g)=>s+g.sheetFreightGross,0):null,unallocated:unallocatedFreight};
  return {orders:orderMap.size,returned:bills.length,missing,issues,feeCoverage:{net:netCount,gross:grossCount,rebate:rebateCount},api:{fee:netCount?feesNet:null,feeGross:grossCount?feesGross:null,rebates:rebateCount?feesRebate:null,freight:freightCount?freight:null},sheet:sheetTotals,sheetRows:sheet?.length??0,selectedSheetRows,unmatchedSheet,unmatchedGroups,chargeTypes:subtypes,uniqueCharges:unique.size,groups:compareGroups,freightComparison,financialValidated:false};
 }
 
@@ -114,8 +114,12 @@ export function parseMonthlyBilling(payload:unknown,requested:string[]){
  if(p.results.length>150)throw new Error("Relatório mensal excedeu o limite de página solicitado.");
  const hits=new Map<string,{fee:Row|null;conflict:boolean;details:Row[]}>();
  let unmatched=0;
+ const detailIds:string[]=[];
  for(const value of p.results){
   const detail=object(value);
+  const detailId=identifier(object(detail.charge_info).detail_id);
+  if(!detailId||detailIds.includes(detailId))throw new Error("Identificação de cobrança ausente ou duplicada na página.");
+  detailIds.push(detailId);
   const sales=list(detail.sales_info).map(object);
   const matched=sales.filter(s=>requested.includes(identifier(s.order_id)??""));
   if(!matched.length){unmatched++;continue;}
@@ -135,8 +139,31 @@ export function parseMonthlyBilling(payload:unknown,requested:string[]){
  const bills=parseBilling({offset:0,total:rows.length,limit:150,results:rows},requested);
  const total=typeof p.total==="number"&&Number.isSafeInteger(p.total)&&p.total>=0?p.total:null;
  const issues:string[]=[];
- if(total===null||total!==p.results.length||p.results.length===150)issues.push("A consulta trouxe apenas a primeira página; cobertura mensal não confirmada.");
+
+ if(bills.some(b=>b.issues.some(i=>i.startsWith("Cobrança com identificação"))))issues.push("Pelo menos uma cobrança não pôde ser validada.");
  if(unmatched)issues.push(unmatched+" detalhe(s) sem vínculo com a amostra, ignorado(s).");
  if([...hits.values()].some(g=>g.conflict))issues.push("Valores de tarifa conflitantes para pelo menos um pedido; tarifa correspondente omitida.");
- return {bills,issues,received:p.results.length,total};
+ return {bills,issues,received:p.results.length,total,detailIds,lastId:identifier(p.last_id)};
+}
+
+export type BillingProgress={bills:Bill[];detailIds:string[];total:number;issues:string[];cursor:string;pages:number;requests:number};
+export function accumulateBilling(previous:BillingProgress|null,page:ReturnType<typeof parseMonthlyBilling>,calls:number):BillingProgress {
+ if(page.total===null||page.total>5000||(previous&&page.total!==previous.total))throw new Error("Total da amostra ausente ou alterado entre páginas. Reinicie o diagnóstico.");
+ const detailIds=[...(previous?.detailIds??[]),...page.detailIds];
+ if(new Set(detailIds).size!==detailIds.length||detailIds.length>page.total||page.received!==page.detailIds.length)throw new Error("Cobranças duplicadas ou total inconsistente. Reinicie o diagnóstico.");
+ if(detailIds.length<page.total&&(!page.received||!page.lastId||BigInt(page.lastId)<=BigInt(previous?.cursor??"0")))throw new Error("A API não forneceu um cursor válido para continuar. Nenhuma cobertura confirmada.");
+ const byId=new Map<string,Bill>((previous?.bills??[]).map(b=>[b.id,b]));
+ const issues=[...(previous?.issues??[]),...page.issues];
+ for(const b of page.bills){
+  const old=byId.get(b.id);
+  if(!old){byId.set(b.id,b);continue;}
+  const fee={...old.fee};
+  for(const key of ["gross","net","rebate","discount"] as const){
+   const value=b.fee[key];
+   if(value!==null&&fee[key]!==null&&value!==fee[key]){issues.push("Tarifa conflitante entre páginas para "+b.id+".");fee[key]=null;}
+   else if(fee[key]===null)fee[key]=value;
+  }
+  byId.set(b.id,{...old,fee,charges:[...old.charges,...b.charges],issues:[...new Set([...old.issues,...b.issues])].filter(x=>x!=="Tarifa líquida não informada."||fee.net===null)});
+ }
+ return {bills:[...byId.values()],detailIds,total:page.total,issues,cursor:page.lastId??previous?.cursor??"0",pages:(previous?.pages??0)+1,requests:(previous?.requests??0)+calls};
 }

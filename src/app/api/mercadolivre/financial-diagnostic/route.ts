@@ -1,9 +1,9 @@
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 import type {NextRequest} from "next/server";
 import {createClient} from "@/lib/supabase/server";
-import {belongsToSlot,getAdminClient,json,type AccountSlot} from "../_lib/integration";
+import {belongsToSlot,getAdminClient,json,encrypt,decrypt,getOAuthConfig,type AccountSlot} from "../_lib/integration";
 import {ManualReader,SyncError,lastClosedDay,type Connection} from "../_lib/manual-reader";
-import {object,identifier,parseMonthlyBilling,compareFinancial} from "../_lib/financial-diagnostic";
+import {object,identifier,parseMonthlyBilling,compareFinancial,accumulateBilling,type BillingProgress} from "../_lib/financial-diagnostic";
 export const runtime="nodejs";
 export const maxDuration=120;
 export const dynamic="force-dynamic";
@@ -12,7 +12,7 @@ export async function POST(req:NextRequest){
  const db=getAdminClient();if(!db)return json({error:"Integração indisponível."},503);
  let accountId:string|null=null,lock:string|null=null;
  try{
-  const raw=await req.text();if(raw.length>1024)throw new SyncError("Solicitação inválida.");
+  const raw=await req.text();if(raw.length>350000)throw new SyncError("Solicitação inválida.");
   const b=JSON.parse(raw),day=b.day,slot=b.slot;
   if(slot!=="penkal"&&slot!=="saopaulo")throw new SyncError("Conta inválida.");
   const stamp=typeof day==="string"?Date.parse(day+"T00:00:00Z"):NaN;
@@ -46,14 +46,31 @@ export async function POST(req:NextRequest){
     expected=count;sheet.push(...(data??[]));if(sheet.length===count)break;if(!data?.length||sheet.length>count)throw new SyncError("Paginação da planilha inconsistente.");
    }
   }
-  const reader=new ManualReader(conn as Connection);await reader.authorize();
-  // One request only after manual click; no automatic retries, pagination or second endpoint.
   const sample=ids.slice(0,30) as string[];
-  const monthlyPayload=await reader.diagnosticFinancialPeriod(day,sample);
-  let parsed:ReturnType<typeof parseMonthlyBilling>;
-  try{parsed=parseMonthlyBilling(monthlyPayload,sample);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
-  const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Uma consulta de faturamento; notas de crédito e demais páginas não foram solicitadas.",...parsed.issues];
-  return json({ok:true,day,requests:reader.calls,batches,sampleCount:sample.length,periodRows:parsed.received,periodTotal:parsed.total,report:compareFinancial(snapshot,parsed.bills,sheet,parsed.total!==null&&parsed.total===parsed.received&&parsed.received<150&&parsed.issues.length===0)});
+  const config=getOAuthConfig();if(!config)throw new SyncError("Configuração financeira indisponível.");
+  const purpose="meli-financial-diagnostic:"+accountId+":"+user.id;
+  const fingerprint=createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+  let previous:BillingProgress|null=null;
+  const token=b.continuation;
+  if(token!==undefined&&token!==null){
+   try{
+    if(typeof token!=="string"||token.length>340000)throw new Error();
+    const state=decrypt(token,config.encryptionKey,purpose) as {day:string;fingerprint:string;expires:number;progress:BillingProgress};
+    if(state.day!==day||state.fingerprint!==fingerprint||state.expires<Date.now()||!state.progress||state.progress.detailIds.length>=state.progress.total)throw new Error();
+    previous=state.progress;
+   }catch{throw new SyncError("Continuação inválida ou expirada. Inicie o diagnóstico novamente.");}
+  }
+  const reader=new ManualReader(conn as Connection);await reader.authorize();
+  // One billing request per manual click; no automatic retries.
+  const monthlyPayload=await reader.diagnosticFinancialPeriod(day,sample,previous?.cursor??"0");
+  let progress:BillingProgress;
+  try{progress=accumulateBilling(previous,parseMonthlyBilling(monthlyPayload,sample),reader.calls);}catch(e){throw new SyncError(e instanceof Error?e.message:"Formato do relatório mensal não reconhecido.");}
+  const complete=progress.detailIds.length===progress.total;
+  const nextToken=!complete?encrypt({day,fingerprint,expires:Date.now()+2*3600000,progress},config.encryptionKey,purpose):null;
+  if(nextToken&&nextToken.length>340000)throw new SyncError("A amostra excedeu o limite seguro de continuação. Nenhum relatório alterado.");
+  const batches=["Amostra de "+sample.length+" pedidos (apenas BILL do mês "+day.slice(0,7)+"). Notas de crédito não solicitadas.",...(!complete?["Paginação parcial: consulte a próxima página manualmente."]:[]),...progress.issues];
+  return json({ok:true,day,requests:progress.requests,pages:progress.pages,batches,sampleCount:sample.length,periodRows:progress.detailIds.length,periodTotal:progress.total,continuation:nextToken,report:compareFinancial(snapshot,progress.bills,sheet,complete&&progress.issues.length===0)});
+
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível executar o diagnóstico financeiro. Nenhum relatório alterado."},502);}
  finally{if(lock&&accountId)await db.from("mercado_livre_manual_locks").delete().eq("account_id",accountId).eq("run_id",lock);}
 }
