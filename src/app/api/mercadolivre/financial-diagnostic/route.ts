@@ -4,6 +4,7 @@ import {createClient} from "@/lib/supabase/server";
 import {belongsToSlot,getAdminClient,json,encrypt,decrypt,getOAuthConfig,type AccountSlot} from "../_lib/integration";
 import {ManualReader,SyncError,lastClosedDay,type Connection} from "../_lib/manual-reader";
 import {object,identifier,parseMonthlyBilling,compareFinancial,accumulateBilling,selectFinancialSample,type BillingProgress} from "../_lib/financial-diagnostic";
+import {orderFinancialFields,sumOrderFees,parseShipmentCosts,parseOrderDiscounts,type OperationalPayment} from "../_lib/financial-operational";
 export const runtime="nodejs";
 export const maxDuration=120;
 export const dynamic="force-dynamic";
@@ -45,6 +46,57 @@ export async function POST(req:NextRequest){
     if(error||count===null||count>10000||(expected!==null&&expected!==count))throw new SyncError("Planilha não pôde ser integralmente conferida.");
     expected=count;sheet.push(...(data??[]));if(sheet.length===count)break;if(!data?.length||sheet.length>count)throw new SyncError("Paginação da planilha inconsistente.");
    }
+  }
+  if(b.mode==="operational"){
+   const action=b.action;
+   if(!["order","freight","discounts"].includes(action))throw new SyncError("Ação de diagnóstico inválida.");
+   const orderId=identifier(b.orderId);
+   if(!orderId||!ids.includes(orderId))throw new SyncError("Informe o número de um pedido salvo nesta conta e data.");
+   const saved=object(snapshot.find(v=>identifier(object(v).id)===orderId));
+   const groupId=identifier(saved.pack_id)??orderId;
+   const group=compareFinancial(snapshot,[],sheet,false).groups.find(g=>g.id===groupId);
+   const config=getOAuthConfig();if(!config)throw new SyncError("Configuração financeira indisponível.");
+   const purpose="meli-financial-operational:"+accountId+":"+user.id;
+   const fingerprint=createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+   type State={day:string;orderId:string;fingerprint:string;expires:number;shipmentId:string|null;payments:OperationalPayment[]|null;fee:number|null;status:string|null};
+   let state:State;
+   const reader=new ManualReader(conn as Connection);
+   let source="vendas salvas";
+   if(action==="order"){
+    let shippingId=identifier(saved.shipping_id),payments=Array.isArray(saved.financial_payments)?saved.financial_payments as OperationalPayment[]:null,fee=sumOrderFees(saved);
+    let status=typeof saved.status==="string"?saved.status:null;
+    if(!Object.hasOwn(saved,"shipping_id")||payments===null){
+     await reader.authorize();
+     const fresh=object(await reader.diagnosticFinancialOrder(orderId));
+     if(identifier(fresh.id)!==orderId||identifier(object(fresh.seller).id)!==identifier(conn.seller_id))throw new SyncError("Pedido não corresponde à conta conectada.");
+     const fields=orderFinancialFields(fresh);shippingId=fields.shipping_id??null;payments=fields.financial_payments??null;fee=sumOrderFees(fresh);status=typeof fresh.status==="string"?fresh.status:null;source="API de pedidos";
+    }
+    state={day,orderId,fingerprint,expires:Date.now()+2*3600000,shipmentId:shippingId,payments,fee,status};
+   }else{
+    try{
+     if(typeof b.continuation!=="string"||b.continuation.length>100000)throw new Error();
+     state=decrypt(b.continuation,config.encryptionKey,purpose) as State;
+     if(state.day!==day||state.orderId!==orderId||state.fingerprint!==fingerprint||state.expires<Date.now())throw new Error();
+    }catch{throw new SyncError("Diagnóstico operacional expirado ou inválido. Consulte o pedido novamente.");}
+   }
+   const expectedFee=group?.orders===1?group.sheetFee:null;
+   const expectedGross=group&&group.sheetRows>0&&group.sheetFreightGrossRows===group.sheetRows?group.sheetFreightGross:null;
+   const expectedBuyer=expectedGross!==null?group!.sheetFreightRevenue:null;
+   const expectedBasic=expectedGross!==null&&expectedBuyer!==null?expectedGross-expectedBuyer:null;
+   const shipmentScope=!!state.shipmentId&&!!group&&(group.orders===1||group.orderIds.every(id=>id===orderId||identifier(object(snapshot.find(v=>identifier(object(v).id)===id)).shipping_id)===state.shipmentId))&&!snapshot.some(v=>{const o=object(v),i=identifier(o.id);return identifier(o.shipping_id)===state.shipmentId&&(identifier(o.pack_id)??i)!==groupId;});
+   let freight:ReturnType<typeof parseShipmentCosts>|null=null,discounts:ReturnType<typeof parseOrderDiscounts>|null=null;
+   try{
+    if(action==="freight"){
+     if(!state.shipmentId)throw new Error("Pedido sem identificador de envio confirmado. Ausência não significa frete zero.");
+     await reader.authorize();freight=parseShipmentCosts(await reader.diagnosticShipmentCosts(state.shipmentId),String(conn.seller_id));
+    }else if(action==="discounts"){
+     await reader.authorize();discounts=parseOrderDiscounts(await reader.diagnosticOrderDiscounts(orderId));
+    }
+   }catch(e){throw new SyncError(e instanceof Error?e.message:"Resposta operacional inválida.");}
+   return json({ok:true,day,orderId,groupId,groupOrders:group?.orders??0,skus:group?.skus??[],action,source:action==="order"?source:action==="freight"?"Mercado Envios":"Descontos do pedido",requests:reader.calls,order:{shipmentId:state.shipmentId,status:state.status,fee:state.fee,payments:state.payments},freight,discounts,
+    sheet:{fee:expectedFee,freightGross:expectedGross,buyerFreight:expectedBuyer,freightBasic:expectedBasic,otherFreight:expectedGross!==null?group!.sheetFreightOther:null},
+    comparison:{feeDifference:state.fee!==null&&expectedFee!==null?state.fee-expectedFee:null,shipmentScope,freightDifference:freight&&shipmentScope&&expectedBasic!==null?freight.sellerCost-expectedBasic:null,buyerDifference:freight&&shipmentScope&&expectedBuyer!==null?freight.buyerCost-expectedBuyer:null},
+    financialValidated:false,continuation:encrypt(state,config.encryptionKey,purpose)});
   }
   const sample=selectFinancialSample(snapshot);
   const config=getOAuthConfig();if(!config)throw new SyncError("Configuração financeira indisponível.");

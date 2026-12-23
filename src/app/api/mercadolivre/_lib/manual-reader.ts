@@ -1,6 +1,7 @@
 // Server only. Every Mercado Livre business request here is a GET initiated
 // by an authenticated manual sync. The only POST is an OAuth token renewal.
 import { decrypt, encrypt, getAdminClient, getOAuthConfig } from "./integration";
+import {orderFinancialFields} from "./financial-operational";
 
 export const CATEGORIES = ["vendas", "produtos", "publicidade", "full"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -60,6 +61,8 @@ const ERROR_CODES = new Set([
 ]);
 function resourceName(path:string) {
   if(path==="/orders/search") return "Vendas";
+  if(path.startsWith("/shipments/")) return "Financeiro: custos de envio";
+  if(path.startsWith("/orders/")) return "Financeiro: pedidos";
   if(path.startsWith("/billing/integration/")) return "Financeiro: faturamento";
   if(path==="/advertising/advertisers") return "Publicidade: anunciantes";
   if(path.startsWith("/advertising/")) return "Publicidade: campanhas";
@@ -169,6 +172,7 @@ export class ManualReader {
     if (form) headers["Content-Type"]="application/x-www-form-urlencoded";
     else headers.Authorization="Bearer "+this.token;
     if (version) headers["api-version"]=version;
+    if(/^\/shipments\/\d+\/costs$/.test(path))headers["x-format-new"]="true";
     let response: Response;
     try {
       response = await fetch(url, {method:form?"POST":"GET",headers,body:form,cache:"no-store",redirect:"error",
@@ -374,13 +378,25 @@ export class ManualReader {
         // Store order and pack identifiers, without buyer, address, contact
         // or payment details. pack_id may be null for orders without a pack.
         rows.push({...fields(order,["status","date_created","date_closed","date_last_updated","currency_id","total_amount","paid_amount"]),
-          id:orderId,pack_id:order.pack_id==null?null:id(order.pack_id),
+          id:orderId,pack_id:order.pack_id==null?null:id(order.pack_id),...orderFinancialFields(order),
           order_items:array(order.order_items).map(v=>{
             const line=obj(v);
             return {...fields(line,["quantity","unit_price","sale_fee","currency_id"]),item:fields(line.item,["id","title","seller_custom_field","seller_sku","variation_id"])};
           })});
       }
     return rows;
+  }
+  async diagnosticFinancialOrder(orderId:string){
+    if(!/^\d{1,20}$/.test(orderId))throw new SyncError("Pedido financeiro inválido.");
+    return this.request("/orders/"+orderId,{});
+  }
+  async diagnosticShipmentCosts(shipmentId:string){
+    if(!/^\d{1,20}$/.test(shipmentId))throw new SyncError("Envio inválido.");
+    return this.request("/shipments/"+shipmentId+"/costs",{});
+  }
+  async diagnosticOrderDiscounts(orderId:string){
+    if(!/^\d{1,20}$/.test(orderId))throw new SyncError("Pedido financeiro inválido.");
+    return this.request("/orders/"+orderId+"/discounts",{});
   }
   async diagnosticFinancialPeriod(day:string,orderIds:string[],fromId="0") {
     closedDate(day);
