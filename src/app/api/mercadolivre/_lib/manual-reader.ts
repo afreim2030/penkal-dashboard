@@ -382,11 +382,12 @@ export class ManualReader {
       }
     return rows;
   }
-  async diagnosticFinancialPeriod(day:string,orderIds:string[]) {
+  async diagnosticFinancialPeriod(day:string,orderIds:string[],fromId="0") {
     closedDate(day);
     if(!orderIds.length||orderIds.length>30||new Set(orderIds).size!==orderIds.length||orderIds.some(v=>!/^\d{1,20}$/.test(v))) throw new SyncError("Amostra financeira inválida.");
+    if(!/^\d{1,20}$/.test(fromId))throw new SyncError("Cursor financeiro inválido.");
     const key=day.slice(0,7)+"-01";
-    return this.request("/billing/integration/periods/key/"+key+"/group/ML/details",{document_type:"BILL",order_ids:orderIds.join(","),limit:"150",from_id:"0",sort_by:"ID",order_by:"ASC"});
+    return this.request("/billing/integration/periods/key/"+key+"/group/ML/details",{document_type:"BILL",order_ids:orderIds.join(","),limit:"50",from_id:fromId,sort_by:"ID",order_by:"ASC"});
   }
   async diagnosticAdsGet(path:string,params:Record<string,string>={}) {
     if(path==="/advertising/advertisers") return this.request(path,{product_id:"PADS"},"1");
