@@ -5,9 +5,9 @@ const api={sku:"A",name:"A",units:1,revenue:80,costs:20,fees:8,freight:4,coupons
 const missing={...api,sku:"B",name:"B",costs:null,contribution:null};
 const ads=[{sku:"A",name:"A",investment:20},{sku:"B",name:"B",investment:3},{sku:"C",name:"C",investment:7}];
 const x=consolidateProfit([hist],[api,missing],ads,true,true);
-assert.equal(x.rows.length,3);assert.equal(x.rows.find(r=>r.sku==="A").revenue,180);
-assert.equal(x.rows.find(r=>r.sku==="A").afterAds,70);assert.equal(x.rows.find(r=>r.sku==="B").afterAds,null);
-assert.equal(x.rows.find(r=>r.sku==="C").afterAds,-7);assert.equal(x.confirmedProfit,63);assert.equal(x.confirmedContribution,90);
+assert.equal(x.rows.length,3);assert.equal(x.rows.find(r=>r.sku==="A")?.revenue,180);
+assert.equal(x.rows.find(r=>r.sku==="A")?.afterAds,70);assert.equal(x.rows.find(r=>r.sku==="B")?.afterAds,null);
+assert.equal(x.rows.find(r=>r.sku==="C")?.afterAds,-7);assert.equal(x.confirmedProfit,63);assert.equal(x.confirmedContribution,90);
 assert.equal(x.adsOnlySpend,7);assert.equal(x.missingCosts,1);assert.equal(x.confirmedRevenue,180);
 assert.equal(consolidateProfit([hist],[api],ads,false,true).confirmedProfit,null);
 assert.equal(consolidateProfit([hist],[api],ads,true,false).confirmedProfit,null);
