@@ -79,16 +79,10 @@ export async function POST(req:NextRequest){
   const reader=new ManualReader(connection.data as Connection),seller=String(connection.data.seller_id);
   const started=Date.now();let error:string|null=null;
   try{
-   if(paid.some(o=>object(o).status==="paid"&&!Object.hasOwn(work.results,orderId(o))))await reader.authorize();
+   if(paid.some(o=>!Object.hasOwn(work.results,orderId(o))))await reader.authorize();
    for(const o of paid){
     if(reader.calls>=12||Date.now()-started>42000)break;
     const id=orderId(o);if(Object.hasOwn(work.results,id))continue;
-    // A known partial refund must not block paid orders. Fees and any returned
-    // quantity are not inferred from the refund amount; this order alone stays pending.
-    if(object(o).status==="partially_refunded"){
-     work.results[id]=resultsFor(o,{...unknownOrder,refunded:true},null,null);
-     continue;
-    }
     if(!Object.hasOwn(work.orders,id)){
      try{
       if(needsFresh(o)){

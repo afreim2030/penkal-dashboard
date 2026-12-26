@@ -6,7 +6,7 @@ import type {ProfitRow} from "../_lib/consolidate-profit";
 const money=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
 const percent=new Intl.NumberFormat("pt-BR",{style:"percent",minimumFractionDigits:1,maximumFractionDigits:1});
 const fmt=(n:number|null)=>n===null?"—":money.format(n);
-const columns=[["sku","SKU"],["name","Produto"],["units","Unidades"],["revenue","Faturamento"],["productCosts","Custo"],["fees","Tarifas"],["shippingCosts","Fretes"],["adjustments","Ajustes históricos"],["refunds","Reembolsos API"],["couponCosts","Cupons"],["adsInvestment","Ads"],["afterAds","Lucro após Ads"],["margin","Margem"]] as const;
+const columns=[["sku","SKU"],["name","Produto"],["units","Unidades"],["revenue","Faturamento"],["productCosts","Custo"],["fees","Tarifas"],["shippingCosts","Fretes"],["adjustments","Ajustes históricos"],["refunds","Reembolso API (não descontado)"],["couponCosts","Cupons"],["adsInvestment","Ads"],["afterAds","Lucro após Ads"],["margin","Margem"]] as const;
 type SortKey=typeof columns[number][0];
 const margin=(row:ProfitRow)=>row.afterAds===null||row.revenue<=0?null:row.afterAds/row.revenue;
 export default function UnifiedProfitTable({rows,adsBySkuComplete,salesComplete}:{rows:ProfitRow[];adsBySkuComplete:boolean;salesComplete:boolean}){

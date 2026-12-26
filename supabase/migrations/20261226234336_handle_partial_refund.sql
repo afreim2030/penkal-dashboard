@@ -304,7 +304,7 @@ with days as materialized (
  coalesce(p.name,l.title,i->'item'->>'id') name,
  (i->>'quantity')::int units,(i->>'quantity')::int*(i->>'unit_price')::numeric revenue,
  case when pc.unit_cost>0 then pc.unit_cost*(i->>'quantity')::int end costs,
- f.fees,f.freight,f.coupons,ml_sales_internal.confirmed_partial_refund(o) refund,coalesce(f.ready,false) and o->>'status'='paid' ready
+ f.fees,f.freight,f.coupons,ml_sales_internal.confirmed_partial_refund(o) refund,coalesce(f.ready,false) ready
  from days d cross join lateral jsonb_array_elements(d.snapshot) o cross join lateral jsonb_array_elements(o->'order_items') with ordinality as items(i,idx)
  left join public.listings l on l.account_id=d.account_id and l.mlb=i->'item'->>'id'
  left join public.products p on p.account_id=d.account_id and p.id=l.product_id
