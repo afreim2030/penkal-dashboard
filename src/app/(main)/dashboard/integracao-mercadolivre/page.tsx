@@ -7,7 +7,7 @@ import PerformancePanel from "./performance-panel";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
-  {key:"vendas",name:"Vendas",detail:"Pedidos de dias encerrados ainda não coletados (sem dados pessoais)."},
+  {key:"vendas",name:"Vendas",detail:"Pedidos e financeiro operacional por SKU dos dias encerrados (sem dados pessoais)."},
   {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status e identificação dos anúncios."},
   {key:"publicidade",name:"Publicidade",detail:"Métricas Product Ads por MLB dos dias encerrados ainda sem dados."},
   {key:"full",name:"Estoque Full",detail:"Planejamento de reposição e estoque informado por esse recurso Full."}
@@ -44,6 +44,7 @@ export default function IntegrationPage(){
   const [running,setRunning]=useState<{slot:Slot;category:Category;step:number;total:number}|null>(null);
   const [results,setResults]=useState<Record<string,Result[]>>({});
   const [adsProgress,setAdsProgress]=useState("");
+  const [financialProgress,setFinancialProgress]=useState("");
   const [resolving,setResolving]=useState<string|null>(null);
   const inFlight=useRef(false);
   const mounted=useRef(false);
@@ -90,6 +91,43 @@ export default function IntegrationPage(){
     }catch(e){return {category:"publicidade",ok:false,message:(e instanceof Error?e.message:"Falha na coleta de publicidade.")+(days?" · "+days+" dia(s) publicados e preservados.":"")};}
     finally{setAdsProgress("");}
   }
+  async function syncFinancial(slot:Slot,from:string,to:string){
+    const key="penkal-financial-retry-at";
+    const retryAt=Number(localStorage.getItem(key)??0);
+    if(retryAt>Date.now())throw new Error("Financeiro pausado após limite da API. Retome depois de "+new Date(retryAt).toLocaleString("pt-BR")+".");
+    const call=async(body:Record<string,unknown>)=>{
+      const response=await fetch("/api/mercadolivre/financial-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,...body})});
+      const data=await response.json();
+      if(!response.ok||!data.ok){
+        const message=String(data.error??"Não foi possível sincronizar o financeiro.");
+        if(response.status===429||message.includes("(429)")){
+          const minutes=Number(message.match(/pelo menos (\d+) minuto/)?.[1]??0);
+          localStorage.setItem(key,String(Date.now()+Math.max(15,minutes)*60000));
+        }
+        throw new Error(message);
+      }
+      return data;
+    };
+    let days=0,orders=0,issues=0,preserved=0;
+    try{
+      const plan=await call({action:"plan",from,to});
+      for(const day of plan.days as string[]){
+        if(!mounted.current)break;
+        setFinancialProgress("Financeiro · "+day.split("-").reverse().join("/")+" · preparando...");
+        let data=await call({action:"start",day});
+        while(data.status==="pending"&&mounted.current){
+          setFinancialProgress("Financeiro · "+day.split("-").reverse().join("/")+" · "+data.count+"/"+data.total+" pedidos · "+data.requests+" consultas");
+          data=await call({action:"step",day});
+        }
+        if(!mounted.current)break;
+        if(data.status==="complete"){days++;orders+=Number(data.count??0);issues+=Number(data.issues??0);}
+        else if(data.status==="preserved")preserved++;
+        else throw new Error("Resultado financeiro não confirmado.");
+      }
+      const missing=Number(plan.missing??0)+preserved;
+      return {warning:issues>0||missing>0,message:"Financeiro ML: "+days+" dia(s) processado(s) · "+orders+" pedidos · "+Number(plan.existingSheets??0)+" dia(s) de planilha preservado(s)."+(issues?" "+issues+" pedido(s) com campos não confirmados; lucro desses itens indisponível.":"")+(missing?" "+missing+" dia(s) sem cobertura de vendas elegível.":"")+" Consulte Lucro por SKU."};
+    }finally{setFinancialProgress("");}
+  }
   async function sync(slot:Slot,categories:Category[]){
     if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot])))return;
     const salesPeriod=salesPeriods[slot];
@@ -119,7 +157,17 @@ export default function IntegrationPage(){
                 (warning?" · "+data.awaitingConfirmation+" dia(s) sem dados aguardando sua decisão.":"")+
                 (Number(data.pendingDays??0)>Number(data.awaitingConfirmation??0)?" · Há outras datas pendentes. Clique novamente para continuar.":!warning?(category==="vendas"?" · Período selecionado concluído.":" · Atualizado até ontem."):"")):
               emptyWarning?"Nenhum registro retornado. Aguardando sua confirmação; dados anteriores preservados.":data.count+" registros salvos · "+data.requests+" consultas"+(data.warning?" · "+data.warning:"");
-            output.push({category,ok:!emptyWarning,warning,message});
+            if(category==="vendas"){
+              try{
+                const financial=await syncFinancial(slot,data.from??(salesPeriod.mode==="custom"?salesPeriod.from:yesterday()),data.to??(salesPeriod.mode==="custom"?salesPeriod.to:yesterday()));
+                output.push({category,ok:!emptyWarning,warning:warning||financial.warning,message:message+" · "+financial.message});
+              }catch(e){
+                const error=e instanceof Error?e.message:"Falha na coleta financeira.";
+                output.push({category,ok:false,warning:true,message:message+" · Vendas salvas. Financeiro: "+error+" Clique em Sincronizar quando liberado para retomar; etapas anteriores preservadas."});
+                setResults(p=>({...p,[slot]:[...output]}));
+                if(error.includes("429")||error.includes("limite da API")||error.includes("(401)")||error.includes("(403)"))break;
+              }
+            }else output.push({category,ok:!emptyWarning,warning,message});
             setResults(p=>({...p,[slot]:[...output]}));
           }
         }catch{
@@ -163,7 +211,7 @@ export default function IntegrationPage(){
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
         <div><p className="font-medium text-sm">Sincronização e preservação do histórico</p>
-          <p className="text-muted-foreground text-sm">Vendas: escolha o período. Publicidade por MLB alimenta os relatórios diretamente, em lotes, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
+          <p className="text-muted-foreground text-sm">Vendas: escolha o período; o mesmo botão também busca tarifas, fretes e descontos para Lucro por SKU. Publicidade por MLB alimenta os relatórios diretamente, em lotes, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
@@ -190,7 +238,7 @@ export default function IntegrationPage(){
                 </button>
               </div>
             </div>
-            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão. {running.category==="publicidade"&&adsProgress}</div>}
+            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão. {running.category==="publicidade"&&adsProgress}{running.category==="vendas"&&financialProgress}</div>}
             {account?.busy&&!running&&<div className="border-b px-5 py-3 text-amber-700 text-sm">A conta tem uma execução ativa. Clique em Atualizar status para consultar o resultado.</div>}
             <div className="divide-y">
               {CATEGORIES.map(category=>{
@@ -249,7 +297,7 @@ export default function IntegrationPage(){
             </div>
             <PerformancePanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
             <AdsDiagnosticPanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
-            <FinancialDiagnosticPanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/>
+            <details className="border-t"><summary className="cursor-pointer p-5 text-xs text-muted-foreground">Diagnóstico financeiro avançado (opcional)</summary><FinancialDiagnosticPanel slot={slot} connected={!!account?.connected} disabled={!!running||!!resolving||loading||performanceBusy||!!account?.busy} onBusy={setPerformanceBusy}/></details>
           </section>
         );
       })}
