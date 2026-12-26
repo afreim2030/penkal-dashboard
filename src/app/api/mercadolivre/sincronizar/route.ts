@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 
 import { createClient } from "@/lib/supabase/server";
 import { belongsToSlot, getAdminClient, json, type AccountSlot } from "../_lib/integration";
-import { isCategory, lastClosedDay, ManualReader, SyncError, type Connection } from "../_lib/manual-reader";
+import { isCategory, lastClosedDay, ManualReader, SyncError, type Connection, type ReaderProgress } from "../_lib/manual-reader";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -78,7 +78,36 @@ export async function GET() {
   } catch { return json({error:"Não foi possível consultar a integração."},503); }
 }
 
+// The original JSON response remains available for existing clients. Only the
+// integration UI opts into a stream; the same auth, locks and writes are used.
 export async function POST(request:NextRequest) {
+  if(request.headers.get("accept")!=="application/x-ndjson")return execute(request);
+  if(request.headers.get("origin")!=="https://penkal-dashboard.vercel.app"||
+     !request.headers.get("content-type")?.startsWith("application/json"))return execute(request);
+  const encoder=new TextEncoder();
+  let connected=true;
+  const body=new ReadableStream<Uint8Array>({
+    start(controller){
+      const send=(event:unknown)=>{
+        if(!connected)return;
+        try{controller.enqueue(encoder.encode(JSON.stringify(event)+"\n"));}
+        catch{connected=false;}
+      };
+      void (async()=>{
+        try{
+          const response=await execute(request,progress=>send({type:"progress",...progress}));
+          send({type:"result",status:response.status,data:await response.json()});
+        }catch{
+          send({type:"result",status:503,data:{error:"Não foi possível confirmar o resultado. Consulte o status antes de tentar novamente."}});
+        }finally{if(connected){connected=false;controller.close();}}
+      })();
+    },
+    cancel(){connected=false;}
+  });
+  return new Response(body,{headers:{"Content-Type":"application/x-ndjson; charset=utf-8","Cache-Control":"no-store, no-transform","X-Accel-Buffering":"no"}});
+}
+
+async function execute(request:NextRequest,report?: (progress:ReaderProgress)=>void) {
   // Cookie-authenticated and intentionally same-origin only, even on a direct HTTP call.
   if(request.headers.get("origin")!=="https://penkal-dashboard.vercel.app" ||
      !request.headers.get("content-type")?.startsWith("application/json")) {
@@ -126,7 +155,9 @@ export async function POST(request:NextRequest) {
     });
     if(lockError) return json({error:"Não foi possível iniciar a sincronização."},503);
     if(!acquired) return json({error:"Já existe uma sincronização em andamento nesta conta. Aguarde e consulte o status."},409);
-    const reader=new ManualReader(connection as Connection);
+    let dayContext="";
+    const reader=new ManualReader(connection as Connection,p=>report?.({...p,label:dayContext+p.label}));
+    reader.progress("Preparando sincronização");
     // For dated data, a persistent calendar is the source of truth. Plan before
     // authorizing the API so a fully covered account makes exactly zero calls.
     if(category==="vendas"||category==="publicidade") {
@@ -142,12 +173,15 @@ export async function POST(request:NextRequest) {
         }
         pendingDays=plan.pending;
         awaitingConfirmation=plan.awaiting;
+        reader.progress("Datas pendentes",0,plan.days.length);
         if(plan.days.length>0) await reader.authorize();
-        for(const day of plan.days) {
+        for(const [index,day] of plan.days.entries()) {
           if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>lastClosedDay()||(category==="vendas"&&(day<salesFrom||day>salesTo))) {
             throw new SyncError("A data indicada pelo banco não está encerrada.");
           }
+          dayContext=day.split("-").reverse().join("/")+" · Dia "+(index+1)+"/"+plan.days.length+" · ";
           const result=await reader.collect(category,day);
+          reader.progress("Validando e salvando dados");
           if(result.rows.length===0) {
             const {data:registered,error:emptyError}=await admin.rpc("register_mercado_livre_empty_pending",{...args,p_day:day});
             if(emptyError||!registered) throw new SyncError("Resposta vazia no dia "+day+", mas não foi possível registrar o aviso. Nenhum dado foi aceito.");
@@ -161,10 +195,14 @@ export async function POST(request:NextRequest) {
           daysProcessed++;
           records+=result.rows.length;
           pendingDays=Math.max(0,plan.pending-daysProcessed);
+          dayContext="";
+          reader.progress("Dias salvos",daysProcessed,plan.days.length);
         }
       }catch(e) {
         failure=e instanceof SyncError?e.message:"Falha inesperada na sincronização incremental.";
       }
+      dayContext="";
+      reader.progress("Finalizando sincronização");
       const {data:finished,error:finishError}=await admin.rpc("finish_mercado_livre_incremental_sync",{
         ...args,p_ok:!failure,p_error:failure,p_requests:reader.calls
       });
@@ -186,6 +224,7 @@ export async function POST(request:NextRequest) {
       } else {
         await reader.authorize();
         result=await reader.collect(category);
+        reader.progress("Validando resultado");
         if(result.rows.length===0) {
           result=null;
           const {data:registered,error:emptyError}=await admin.rpc("register_mercado_livre_empty_pending",{...args,p_day:null});
@@ -213,6 +252,7 @@ export async function POST(request:NextRequest) {
       },{onConflict:"account_id"});
       if(diagnosticError){result=null;message=(message??"Falha no Full.")+" Não foi possível salvar o diagnóstico. Estoque anterior preservado.";}
     }
+    reader.progress("Salvando resultado");
     const {data:completed,error:saveError}=await admin.rpc("finish_mercado_livre_manual_sync",{
       p_account:account.id,p_owner:auth.user.id,p_category:category,p_run:run,p_ok:!!result,p_error:message,
       p_requests:reader.calls,p_snapshot:result?.rows??null,p_from:result?.from??null,p_to:result?.to??null
@@ -223,3 +263,4 @@ export async function POST(request:NextRequest) {
     return json({ok:true,count:result.rows.length,requests:reader.calls,from:result.from,to:result.to,warning:category==="full"?fullWarning(result.rows):null});
   } catch { return json({error:"Não foi possível concluir a operação. Consulte o estado da sincronização."},503); }
 }
+

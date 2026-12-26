@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import PerformancePanel from "./performance-panel";
+import {readSyncResponse,type SyncProgress} from "@/lib/mercadolivre/sync-progress";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
@@ -16,7 +17,18 @@ type History={category:Category;status:"running"|"success"|"error";last_attempt_
 type PendingEmpty={id:string;category:Category;data_day:string|null;created_at:string};
 type AdsRun={day:string;status:string;published_count:number;unlinked_count:number;requests:number;error_message:string|null;updated_at:string};
 type Account={id:string;name:string;slot:Slot;connected:boolean;nickname:string|null;busy:boolean;history:History[];empty_pending:PendingEmpty[];ads_mlb?:AdsRun[]};
-type Result={category:Category;message:string;ok:boolean;warning?:boolean};
+type Result={category:Category;message:string;ok:boolean;warning?:boolean;pending?:boolean};
+const num=(n:number)=>n.toLocaleString("pt-BR");
+function SyncProgressBar({progress,status}:{progress:SyncProgress;status:"running"|"success"|"warning"|"error"}){
+  const known=typeof progress.total==="number"&&progress.total>0&&typeof progress.done==="number";
+  const max=status==="success"?1:known?progress.total!:1;
+  const value=status==="success"?1:known?Math.min(max,Math.max(0,progress.done!)):status==="running"?undefined:0;
+  const color=status==="success"?"#16a34a":status==="warning"?"#d97706":status==="error"?"#dc2626":"#16a34a";
+  return <div className="space-y-1 text-xs md:col-span-3" aria-live="polite">
+    <p className="text-muted-foreground">{progress.label}{known&&status!=="success"?" · "+num(progress.done!)+" / "+num(progress.total!):""}{progress.requests!==undefined?" · "+num(progress.requests)+" consultas":""}</p>
+    <progress aria-label={progress.label} className="block h-2 w-full" style={{accentColor:color}} max={max} value={value}/>
+  </div>;
+}
 type SalesPeriod={mode:"yesterday"|"custom";from:string;to:string};
 function yesterday(){
   const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
@@ -34,6 +46,7 @@ export default function IntegrationPage(){
   function changeSalesPeriod(slot:Slot,patch:Partial<SalesPeriod>){
     setSalesPeriods(prev=>({...prev,[slot]:{...prev[slot],...patch}}));
     setResults(prev=>({...prev,[slot]:(prev[slot]??[]).filter(r=>r.category!=="vendas")}));
+    setProgress(prev=>({...prev,[slot]:{...prev[slot],vendas:undefined}}));
   }
   const [accounts,setAccounts]=useState<Account[]>([]);
   const [loading,setLoading]=useState(true);
@@ -41,8 +54,10 @@ export default function IntegrationPage(){
   const [error,setError]=useState("");
   const [running,setRunning]=useState<{slot:Slot;category:Category;step:number;total:number}|null>(null);
   const [results,setResults]=useState<Record<string,Result[]>>({});
-  const [adsProgress,setAdsProgress]=useState("");
-  const [financialProgress,setFinancialProgress]=useState("");
+  const [progress,setProgress]=useState<Partial<Record<Slot,Partial<Record<Category,SyncProgress>>>>>({});
+  function report(slot:Slot,category:Category,p:SyncProgress){
+    if(mounted.current)setProgress(prev=>({...prev,[slot]:{...prev[slot],[category]:p}}));
+  }
   const [resolving,setResolving]=useState<string|null>(null);
   const inFlight=useRef(false);
   const mounted=useRef(false);
@@ -64,18 +79,21 @@ export default function IntegrationPage(){
       const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error??"Falha na publicidade.");return d;
     };
     let days=0,rows=0,requests=0,unlinked=0,empties=0;
+    report(slot,"publicidade",{label:"Consultando datas pendentes"});
     try{
       const plan=await call({action:"plan"});
       if(!plan.days.length)return {category:"publicidade",ok:true,message:"Dias encerrados já cobertos pela API ou planilhas · 0 consultas."};
-      for(const day of plan.days as string[]){
+      for(const [index,day] of (plan.days as string[]).entries()){
         if(!mounted.current)break;
-        setAdsProgress(day.split("-").reverse().join("/")+" · Preparando grupos...");
+        const label=day.split("-").reverse().join("/")+" · Dia "+(index+1)+"/"+plan.days.length+" · ";
+        report(slot,"publicidade",{label:label+"Preparando grupos"});
         let data=await call({action:"start",day});
         while(data.status==="pending"&&mounted.current){
-          setAdsProgress(day.split("-").reverse().join("/")+" · "+data.cursor+"/"+data.total+" grupos · "+data.requests+" consultas");
+          report(slot,"publicidade",{label:label+"Consultando grupos",done:Number(data.cursor),total:Number(data.total),requests:Number(data.requests)});
           data=await call({action:"step",day,id:data.id});
         }
         if(!mounted.current)break;
+        report(slot,"publicidade",{label:label+"Validando dados",done:data.cursor,total:data.total,requests:data.requests});
         if(data.status==="empty"){
           if(window.confirm("Publicidade de "+day.split("-").reverse().join("/")+" retornou sem atividade. Você conferiu no Mercado Livre e confirma que realmente não há dados?")){
             data=await call({action:"confirm",day,id:data.id});
@@ -85,9 +103,9 @@ export default function IntegrationPage(){
         else if(data.status!=="preserved")throw new Error("Resultado da publicidade não confirmado.");
       }
       const remaining=await call({action:"plan"});
-      return {category:"publicidade",ok:empties===0,warning:empties>0||unlinked>0||remaining.pending>0,message:days+" dia(s) publicado(s) · "+rows+" registros · "+requests+" consultas"+(unlinked?" · "+unlinked+" registro(s) sem vínculo ao SKU; mantidos no total de publicidade.":"")+(empties?" · "+empties+" data(s) vazia(s) aguardando confirmação.":"")+(remaining.pending?" · "+remaining.pending+" data(s) pendente(s).":" · Atualizado até ontem.")};
+      return {category:"publicidade",ok:empties===0,warning:empties>0||unlinked>0||remaining.pending>0,pending:empties>0||remaining.pending>0,message:days+" dia(s) publicado(s) · "+rows+" registros · "+requests+" consultas"+(unlinked?" · "+unlinked+" registro(s) sem vínculo ao SKU; mantidos no total de publicidade.":"")+(empties?" · "+empties+" data(s) vazia(s) aguardando confirmação.":"")+(remaining.pending?" · "+remaining.pending+" data(s) pendente(s).":" · Atualizado até ontem.")};
     }catch(e){return {category:"publicidade",ok:false,message:(e instanceof Error?e.message:"Falha na coleta de publicidade.")+(days?" · "+days+" dia(s) publicados e preservados.":"")};}
-    finally{setAdsProgress("");}
+
   }
   async function syncFinancial(slot:Slot,from:string,to:string){
     const key="penkal-financial-retry-at";
@@ -107,40 +125,46 @@ export default function IntegrationPage(){
       return data;
     };
     let days=0,orders=0,issues=0,preserved=0;
-    try{
+    {
+      report(slot,"vendas",{label:"Financeiro · Consultando datas pendentes"});
       const plan=await call({action:"plan",from,to});
-      for(const day of plan.days as string[]){
+      for(const [index,day] of (plan.days as string[]).entries()){
         if(!mounted.current)break;
-        setFinancialProgress("Financeiro · "+day.split("-").reverse().join("/")+" · preparando...");
+        const label="Financeiro · "+day.split("-").reverse().join("/")+" · Dia "+(index+1)+"/"+plan.days.length+" · ";
+        report(slot,"vendas",{label:label+"Preparando pedidos"});
         let data=await call({action:"start",day});
         while(data.status==="pending"&&mounted.current){
-          setFinancialProgress("Financeiro · "+day.split("-").reverse().join("/")+" · "+data.count+"/"+data.total+" pedidos · "+data.requests+" consultas");
+          report(slot,"vendas",{label:label+"Consultando pedidos",done:Number(data.count),total:Number(data.total),requests:Number(data.requests)});
           data=await call({action:"step",day});
         }
         if(!mounted.current)break;
+        report(slot,"vendas",{label:label+"Validando financeiro",done:data.count,total:data.total,requests:data.requests});
         if(data.status==="complete"){days++;orders+=Number(data.count??0);issues+=Number(data.issues??0);}
         else if(data.status==="preserved")preserved++;
         else throw new Error("Resultado financeiro não confirmado.");
       }
       const missing=Number(plan.missing??0)+preserved;
-      return {warning:issues>0||missing>0,message:"Financeiro ML: "+days+" dia(s) processado(s) · "+orders+" pedidos · "+Number(plan.existingSheets??0)+" dia(s) de planilha preservado(s)."+(issues?" "+issues+" pedido(s) com campos não confirmados; lucro desses itens indisponível.":"")+(missing?" "+missing+" dia(s) sem cobertura de vendas elegível.":"")+" Consulte Lucro por SKU."};
-    }finally{setFinancialProgress("");}
+      return {warning:issues>0||missing>0,pending:missing>0,message:"Financeiro ML: "+days+" dia(s) processado(s) · "+orders+" pedidos · "+Number(plan.existingSheets??0)+" dia(s) de planilha preservado(s)."+(issues?" "+issues+" pedido(s) com campos não confirmados; lucro desses itens indisponível.":"")+(missing?" "+missing+" dia(s) sem cobertura de vendas elegível.":"")+" Consulte Lucro por SKU."};
+    }
   }
   async function sync(slot:Slot,categories:Category[]){
     if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot])))return;
     const salesPeriod=salesPeriods[slot];
     inFlight.current=true;
-    setResults(p=>({...p,[slot]:[]}));
-    const output:Result[]=[];
+    const output:Result[]=(results[slot]??[]).filter(r=>!categories.includes(r.category));
+    setResults(p=>({...p,[slot]:[...output]}));
+    setProgress(prev=>({...prev,[slot]:Object.fromEntries(Object.entries(prev[slot]??{}).filter(([key])=>!categories.includes(key as Category)))}));
     try{
       for(let i=0;i<categories.length;i++){
         if(!mounted.current)break;
         const category=categories[i];
         setRunning({slot,category,step:i+1,total:categories.length});
+        report(slot,category,{label:"Preparando sincronização"});
         try{
           if(category==="publicidade"){const result=await syncAds(slot);output.push(result);setResults(p=>({...p,[slot]:[...output]}));if(!result.ok&&!result.warning)break;continue;}
-          const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,category,...(category==="vendas"&&salesPeriod.mode==="custom"?{from:salesPeriod.from,to:salesPeriod.to}:{})})});
-          const data=await r.json();
+          const response=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/x-ndjson"},body:JSON.stringify({slot,category,...(category==="vendas"&&salesPeriod.mode==="custom"?{from:salesPeriod.from,to:salesPeriod.to}:{})})});
+          const r=await readSyncResponse(response,p=>report(slot,category,p));
+          const data=r.data;
           if(!r.ok||!data.ok) {
             output.push({category,ok:false,message:(data.error??"Não foi possível sincronizar.")+(data.daysProcessed>0?" · "+data.daysProcessed+" dias concluídos e preservados.":"")});
             setResults(p=>({...p,[slot]:[...output]}));
@@ -148,6 +172,7 @@ export default function IntegrationPage(){
             if(r.status===409||r.status===401||String(data.error??"").includes("429")||String(data.error??"").includes("(401)"))break;
           }else{
             const emptyWarning=Number(data.awaitingConfirmation??0)>0;
+            const pending=emptyWarning||Number(data.pendingDays??0)>0;
             const warning=emptyWarning||typeof data.warning==="string";
             const message=data.incremental?
               (data.daysProcessed===0&&!warning&&data.pendingDays===0?(category==="vendas"?"Período selecionado já sincronizado · 0 consultas":"Dias encerrados já sincronizados · 0 consultas"):
@@ -158,14 +183,14 @@ export default function IntegrationPage(){
             if(category==="vendas"){
               try{
                 const financial=await syncFinancial(slot,data.from??(salesPeriod.mode==="custom"?salesPeriod.from:yesterday()),data.to??(salesPeriod.mode==="custom"?salesPeriod.to:yesterday()));
-                output.push({category,ok:!emptyWarning,warning:warning||financial.warning,message:message+" · "+financial.message});
+                output.push({category,ok:!emptyWarning,warning:pending||warning||financial.warning,pending:pending||financial.pending,message:message+" · "+financial.message});
               }catch(e){
                 const error=e instanceof Error?e.message:"Falha na coleta financeira.";
-                output.push({category,ok:false,warning:true,message:message+" · Vendas salvas. Financeiro: "+error+" Clique em Sincronizar quando liberado para retomar; etapas anteriores preservadas."});
+                output.push({category,ok:false,warning:true,pending:true,message:message+" · Vendas salvas. Financeiro: "+error+" Clique em Sincronizar quando liberado para retomar; etapas anteriores preservadas."});
                 setResults(p=>({...p,[slot]:[...output]}));
                 if(error.includes("429")||error.includes("limite da API")||error.includes("(401)")||error.includes("(403)"))break;
               }
-            }else output.push({category,ok:!emptyWarning,warning,message});
+            }else output.push({category,ok:!emptyWarning,warning:warning||pending,pending,message});
             setResults(p=>({...p,[slot]:[...output]}));
           }
         }catch{
@@ -236,7 +261,7 @@ export default function IntegrationPage(){
                 </button>
               </div>
             </div>
-            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão. {running.category==="publicidade"&&adsProgress}{running.category==="vendas"&&financialProgress}</div>}
+            {running?.slot===slot&&<div aria-live="polite" className="flex items-center gap-2 border-b bg-muted/50 px-5 py-3 text-sm"><Loader2 className="size-4 animate-spin"/> Atualizando {CATEGORIES.find(c=>c.key===running.category)?.name} · {running.step} de {running.total}. Aguarde a conclusão.</div>}
             {account?.busy&&!running&&<div className="border-b px-5 py-3 text-amber-700 text-sm">A conta tem uma execução ativa. Clique em Atualizar status para consultar o resultado.</div>}
             <div className="divide-y">
               {CATEGORIES.map(category=>{
@@ -245,6 +270,14 @@ export default function IntegrationPage(){
                 const adsLatest=account?.ads_mlb?.[0];
                 const current=results[slot]?.find(r=>r.category===category.key);
                 const empties=category.key==="publicidade"?[]:(account?.empty_pending??[]).filter(e=>e.category===category.key);
+                const active=running?.slot===slot&&running.category===category.key;
+                const live=progress[slot]?.[category.key];
+                const saved=category.key==="publicidade"?adsLatest?.status==="complete":history?.status==="success";
+                const status=active?"running":current?(current.pending?"warning":current.ok?"success":current.warning?"warning":"error"):saved?"success":null;
+                const bar:SyncProgress=active?(live??{label:"Preparando sincronização"}):current?{
+                  ...(status!=="success"&&live?.total&&typeof live.done==="number"&&live.done<live.total?{done:live.done,total:live.total}:{}),
+                  label:current.pending?"Pendente de continuação ou confirmação":current.ok?(current.warning?"Concluído com ressalvas":"Concluído"):current.warning?"Atenção · confira o resultado":"Sincronização não concluída"
+                }:{label:"Última sincronização concluída · "+num(category.key==="publicidade"?adsLatest?.published_count??0:history?.record_count??0)+" registros",requests:category.key==="publicidade"?adsLatest?.requests:history?.request_count};
                 return <div key={category.key} className="grid gap-3 p-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center">
                   <div><p className="font-medium">{category.name}</p><p className="mt-1 text-muted-foreground text-xs">{category.detail}</p>
                     {category.key==="vendas"&&<div className="mt-3 space-y-2">
@@ -290,6 +323,7 @@ export default function IntegrationPage(){
                     </div>}
                   </div>
                   <button type="button" className={btn} disabled={blocked||(category.key==="vendas"&&!salesValid)} onClick={()=>void sync(slot,[category.key])}>{running?.slot===slot&&running.category===category.key?<Loader2 className="size-4 animate-spin"/>:<RefreshCw className="size-4"/>} Sincronizar</button>
+                  {status&&<SyncProgressBar progress={bar} status={status}/>}
                 </div>;
               })}
             </div>
@@ -301,3 +335,4 @@ export default function IntegrationPage(){
     </div>
   );
 }
+

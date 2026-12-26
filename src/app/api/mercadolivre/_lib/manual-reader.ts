@@ -147,6 +147,7 @@ async function financialBadRequest(response:Response) {
  }catch{return "motivo não informado";}
 }
 
+export type ReaderProgress={label:string;done?:number;total?:number;requests:number};
 export class ManualReader {
   calls = 0;
   fullDiagnostic: {listed:number;unresolved:{up:string;reason:string}[];inventories:RecordData[];inventory_completed:boolean}|null=null;
@@ -154,12 +155,18 @@ export class ManualReader {
   private token = "";
   private scopeSummary = "não informados";
   private advertisers: unknown[] | null = null;
-  constructor(private connection: Connection) {}
+  private progressState:Omit<ReaderProgress,"requests">={label:"Preparando consulta"};
+  constructor(private connection: Connection, private onProgress?: (progress:ReaderProgress)=>void) {}
+  progress(label:string,done?:number,total?:number){
+    this.progressState={label,done,total};
+    this.onProgress?.({...this.progressState,requests:this.calls});
+  }
   private async request(path: string, params: Record<string,string>, version?: string, form?: URLSearchParams, fullMeta?: {status:number;missing:string[]}): Promise<unknown> {
     if (this.calls >= MAX_CALLS || Date.now() >= this.deadline) {
       throw new SyncError("Limite de tempo ou consultas atingido. Os dados anteriores foram preservados.");
     }
     this.calls++;
+    this.onProgress?.({...this.progressState,requests:this.calls});
     const url = new URL(path, API);
     if (url.origin !== API) throw new SyncError("Recurso inválido.");
     url.search = new URLSearchParams(params).toString();
@@ -279,6 +286,7 @@ export class ManualReader {
         }
       }
       rows.push(...list); bounded(rows);
+      if(strict)this.progress("Consultando pedidos",rows.length,total);
       if(offset+list.length>=total) return rows;
       if(!list.length) throw new SyncError("Paginação incompleta. Dados anteriores preservados.");
       offset+=list.length;
@@ -303,6 +311,7 @@ export class ManualReader {
       for(const value of results) ids.add(id(value));
       if(ids.size===before) throw new SyncError("Paginação repetida no catálogo; resultado não salvo.");
       if(ids.size>MAX_RECORDS) throw new SyncError("Catálogo acima do limite de 3.000 anúncios nesta versão.");
+      this.progress("Localizando anúncios",ids.size,expected);
       cursor=typeof p.scroll_id==="string"?p.scroll_id:undefined;
       if(!cursor) {
         const total=obj(p.paging).total;
@@ -314,7 +323,9 @@ export class ManualReader {
     return [...ids];
   }
   private async products() {
+    this.progress("Localizando anúncios");
     const list=await this.performanceCatalogIds(), rows:RecordData[]=[];
+    this.progress("Consultando dados dos anúncios",0,list.length);
     // Groups of 20: one batch request at a time to avoid bursts.
     const keys=["id","seller_id","title","status","price","currency_id","available_quantity","sold_quantity","seller_custom_field","inventory_id","user_product_id","last_updated","shipping","attributes","variations"];
     for(let i=0;i<list.length;i+=20) {
@@ -341,6 +352,7 @@ export class ManualReader {
         rows.push(entry);
       }
       if(seen.size!==batch.length) throw new SyncError("Resposta de catálogo incompleta.");
+      this.progress("Consultando dados dos anúncios",rows.length,list.length);
     }
     return rows;
   }
@@ -348,6 +360,7 @@ export class ManualReader {
     closedDate(from); closedDate(to);
     if(from>to) throw new SyncError("Período inválido.");
     const seller=id(this.connection.seller_id);
+      this.progress("Consultando pedidos");
       const out=await this.page("/orders/search",{seller,sort:"date_asc","order.date_closed.from":from+"T00:00:00.000-03:00","order.date_closed.to":to+"T23:59:59.999-03:00"});
       // The official report groups orders by confirmation date (date_closed).
       // Mercado Livre may round filter boundaries to hours. Validate the actual
@@ -429,11 +442,13 @@ export class ManualReader {
     // once when membership changes; never accept gaps or duplicate user products.
     let entries:Entry[]|null=null;
     let lastIssue="",recoveryCalls=0;
+    this.progress("Localizando produtos Full");
     let unresolved:{up:string;reason:string}[]=[];
     for(let pass=0;pass<2&&!entries;pass++){
       unresolved=[];
       const collected:Entry[]=[],seen=new Set<string>();
       let offset=0,expectedTotal:number|undefined;
+      if(pass>0)this.progress("Revalidando lista de produtos Full");
       for(;;){
         let page:{list:unknown[];total:number;warnings:Map<string,Set<string>>;covered:string[];unresolved:{up:string;reason:string}[]}|null=null;
         // Smaller pages can recover a malformed boundary response without
@@ -536,6 +551,7 @@ export class ManualReader {
         for(const up of page.covered)seen.add(up);
         unresolved.push(...page.unresolved);
         offset+=page.covered.length;
+        this.progress(pass>0?"Revalidando lista de produtos Full":"Localizando produtos Full",offset,expectedTotal);
         if(offset===expectedTotal){
           if(seen.size!==expectedTotal)throw new SyncError("Estoque Full: total de identificadores divergente.");
           entries=collected;break;
@@ -550,6 +566,7 @@ export class ManualReader {
       return {inventory_id:ids.inventory_id,user_product_id:ids.user_product_id,seller_sku:ids.seller_sku??null,planning_total:total,physical_total:null,available_quantity:null,not_available_quantity:null,missing_fields:[...missing,"inventory_stock"]};
     }),inventory_completed:false};
     const linked=entries.filter(({row})=>obj(row.identifiers).inventory_id!=null).length;
+    this.progress("Conferindo inventários Full",0,linked);
     for(const entry of entries){
       let r=entry.row,missing=entry.missing;
       const identifiers=obj(r.identifiers),up=id(identifiers.user_product_id);
@@ -607,8 +624,10 @@ export class ManualReader {
         // restricted stock, so its difference from available is NOT inbound.
         pending_inbound:null});
       const diagnosticIndex=this.fullDiagnostic.inventories.findIndex(v=>v.user_product_id===up);
+      this.progress("Conferindo inventários Full",rows.length,linked);
       this.fullDiagnostic.inventories[diagnosticIndex]={inventory_id:inventory,user_product_id:up,seller_sku:identifiers.seller_sku??null,planning_total:planningTotal,physical_total:inventoryStock?.total??null,available_quantity:inventoryStock?.available_quantity??null,not_available_quantity:inventoryStock?.not_available_quantity??null,not_available_detail:inventoryStock?.not_available_detail??null,missing_fields:[...missing]};
     }
+    this.progress("Conferindo inventários Full",rows.length,linked);
     this.fullDiagnostic.inventory_completed=true;
     // The owner reviewed this specific recurring inconsistency on the Penkal
     // account. Never treat a 404 as zero, and never waive any new UP or error.
@@ -646,3 +665,4 @@ export class ManualReader {
     return {rows,from:date,to:date};
   }
 }
+
