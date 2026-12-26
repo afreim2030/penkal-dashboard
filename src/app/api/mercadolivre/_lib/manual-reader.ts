@@ -172,7 +172,7 @@ export class ManualReader {
     if (form) headers["Content-Type"]="application/x-www-form-urlencoded";
     else headers.Authorization="Bearer "+this.token;
     if (version) headers["api-version"]=version;
-    if(/^\/shipments\/\d+\/costs$/.test(path))headers["x-format-new"]="true";
+    if(/^\/shipments\/\d+\/(costs|items)$/.test(path))headers["x-format-new"]="true";
     let response: Response;
     try {
       response = await fetch(url, {method:form?"POST":"GET",headers,body:form,cache:"no-store",redirect:"error",
@@ -393,6 +393,10 @@ export class ManualReader {
   async diagnosticShipmentCosts(shipmentId:string){
     if(!/^\d{1,20}$/.test(shipmentId))throw new SyncError("Envio inválido.");
     return this.request("/shipments/"+shipmentId+"/costs",{});
+  }
+  async financialShipmentItems(shipmentId:string){
+    if(!/^\d{1,20}$/.test(shipmentId))throw new SyncError("Envio inválido.");
+    return this.request("/shipments/"+shipmentId+"/items",{});
   }
   async diagnosticOrderDiscounts(orderId:string){
     if(!/^\d{1,20}$/.test(orderId))throw new SyncError("Pedido financeiro inválido.");
