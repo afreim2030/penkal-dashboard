@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {consolidateProfit} from "../app/(main)/dashboard/lucro/_lib/consolidate-profit";
+const hist={sku:"A",name:"A",units:1,revenue:100,productCosts:30,fees:10,shippingCosts:5,adjustments:0,couponCosts:5,adsInvestment:12,afterAds:38};
+const api={sku:"A",name:"A",units:1,revenue:80,costs:20,fees:8,freight:4,coupons:8,contribution:40,pending:0};
+const missing={...api,sku:"B",name:"B",costs:null,contribution:null};
+const ads=[{sku:"A",name:"A",investment:20},{sku:"B",name:"B",investment:3},{sku:"C",name:"C",investment:7}];
+const x=consolidateProfit([hist],[api,missing],ads,true,true);
+assert.equal(x.rows.length,3);assert.equal(x.rows.find(r=>r.sku==="A").revenue,180);
+assert.equal(x.rows.find(r=>r.sku==="A").afterAds,70);assert.equal(x.rows.find(r=>r.sku==="B").afterAds,null);
+assert.equal(x.rows.find(r=>r.sku==="C").afterAds,-7);assert.equal(x.confirmedProfit,63);assert.equal(x.confirmedContribution,90);
+assert.equal(x.adsOnlySpend,7);assert.equal(x.missingCosts,1);assert.equal(x.confirmedRevenue,180);
+assert.equal(consolidateProfit([hist],[api],ads,false,true).confirmedProfit,null);
+assert.equal(consolidateProfit([hist],[api],ads,true,false).confirmedProfit,null);
+assert.equal(consolidateProfit([],[],[],true,true).confirmedProfit,0);
+assert.equal(consolidateProfit([{...hist,productCosts:0}],[],[],true,true).rows[0].afterAds,null);
+console.log("OK: período misto, sem duplicidade de Ads, ausência de custo, anúncio sem venda, cobertura incompleta e período vazio.");
