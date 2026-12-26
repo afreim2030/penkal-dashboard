@@ -4,7 +4,7 @@ import {orderFinancialFields,parseOrderDiscounts,parseShipmentCosts,type Operati
 
 type Row=Record<string,unknown>;
 export type LineResult={orderId:string;index:number;fees:number|null;freight:number|null;coupons:number|null;ready:boolean};
-export type OrderFinance={shipment:string|null;fees:number[]|null;refunded:boolean;issue:boolean};
+export type OrderFinance={shipment:string|null;fees:number[]|null;refunded:boolean;ignorePartialRefund?:boolean;issue:boolean};
 export type ShipmentFinance={cost:number;orders:Record<string,{quantity:number;cost:number;items:Record<string,number>}>};
 export type Work={orders:Record<string,OrderFinance>;shipments:Record<string,ShipmentFinance|null>;discounts:Record<string,number[]|null>;results:Record<string,LineResult[]>;issues:number};
 export function blankWork():Work{return {orders:{},shipments:{},discounts:{},results:{},issues:0};}
@@ -31,16 +31,19 @@ export function orderFinance(saved:unknown,fresh?:unknown):OrderFinance{
  const byKey=new Map<string,Row[]>();
  for(const l of sourceLines){const k=lineKey(l);byKey.set(k,[...(byKey.get(k)??[]),l]);}
  const matched=savedLines.map(l=>byKey.get(lineKey(l))?.shift());
- const issue=source.status!=="paid"||source.currency_id!=="BRL"||sourceLines.length!==savedLines.length||matched.some(l=>!l);
+ const eligible=(v:unknown)=>v==="paid"||v==="partially_refunded";
+ const issue=!eligible(o.status)||!eligible(source.status)||source.currency_id!=="BRL"||sourceLines.length!==savedLines.length||matched.some(l=>!l);
  const values=fresh===undefined?source:orderFinancialFields(source);
  const ship=identifier(values.shipping_id);
  const shipment=ship&&/^\d{1,20}$/.test(ship)?ship:null;
  const payments=Array.isArray(values.financial_payments)?values.financial_payments as OperationalPayment[]:null;
  const refunded=!!payments?.some(p=>(p.refundedAmount??0)>0||p.status==="refunded"||p.status==="charged_back"||p.status==="partially_refunded");
+ // Ignore the partial refund amount only for explicitly partial orders. Full refunds and chargebacks remain blocked.
+ const ignorePartialRefund=(o.status==="partially_refunded"||source.status==="partially_refunded")&&eligible(o.status)&&eligible(source.status)&&!payments?.some(p=>p.status==="refunded"||p.status==="charged_back");
  const fees=matched.map((l,i)=>{const v=cents(l?.sale_fee);return v===null?null:v*quantity(savedLines[i].quantity);});
  const finalFees:number[]|null=fees.every((v):v is number=>v!==null)?fees:null;
  // Use the documented per-unit fee; a pack may share payment identifiers.
- return {shipment,fees:issue?null:finalFees,refunded,issue};
+ return {shipment,fees:issue?null:finalFees,refunded,ignorePartialRefund,issue};
 }
 export function needsFresh(o:unknown){const r=object(o);return !Object.hasOwn(r,"shipping_id")||!Array.isArray(r.financial_payments)||!r.financial_payments.length||lines(o).some(l=>cents(l.sale_fee)===null);}
 export function shipmentFinance(rawCosts:unknown,rawItems:unknown,seller:string):ShipmentFinance{
@@ -89,5 +92,5 @@ export function couponsFor(o:unknown,raw:unknown):number[]|null{
 }
 export function resultsFor(o:unknown,finance:OrderFinance,freight:number[]|null,coupons:number[]|null):LineResult[]{
  return lines(o).map((_,i)=>{const fees=finance.fees?.[i]??null,shipping=freight?.[i]??null,coupon=coupons?.[i]??null;
- return {orderId:orderId(o),index:i,fees,freight:shipping,coupons:coupon,ready:!finance.issue&&!finance.refunded&&fees!==null&&shipping!==null&&coupon!==null};});
+ return {orderId:orderId(o),index:i,fees,freight:shipping,coupons:coupon,ready:!finance.issue&&(!finance.refunded||finance.ignorePartialRefund===true)&&fees!==null&&shipping!==null&&coupon!==null};});
 }

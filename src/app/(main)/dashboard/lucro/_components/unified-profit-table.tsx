@@ -6,7 +6,7 @@ import type {ProfitRow} from "../_lib/consolidate-profit";
 const money=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
 const percent=new Intl.NumberFormat("pt-BR",{style:"percent",minimumFractionDigits:1,maximumFractionDigits:1});
 const fmt=(n:number|null)=>n===null?"—":money.format(n);
-const columns=[["sku","SKU"],["name","Produto"],["units","Unidades"],["revenue","Faturamento"],["productCosts","Custo"],["fees","Tarifas"],["shippingCosts","Fretes"],["adjustments","Ajustes históricos"],["couponCosts","Cupons"],["adsInvestment","Ads"],["afterAds","Lucro após Ads"],["margin","Margem"]] as const;
+const columns=[["sku","SKU"],["name","Produto"],["units","Unidades"],["revenue","Faturamento"],["productCosts","Custo"],["fees","Tarifas"],["shippingCosts","Fretes"],["adjustments","Ajustes históricos"],["refunds","Reembolso API (não descontado)"],["couponCosts","Cupons"],["adsInvestment","Ads"],["afterAds","Lucro após Ads"],["margin","Margem"]] as const;
 type SortKey=typeof columns[number][0];
 const margin=(row:ProfitRow)=>row.afterAds===null||row.revenue<=0?null:row.afterAds/row.revenue;
 export default function UnifiedProfitTable({rows,adsBySkuComplete,salesComplete}:{rows:ProfitRow[];adsBySkuComplete:boolean;salesComplete:boolean}){
@@ -28,10 +28,10 @@ export default function UnifiedProfitTable({rows,adsBySkuComplete,salesComplete}
    <span className="text-muted-foreground text-xs">{visible.length} de {rows.length} SKUs</span>
   </div>
   <div className="overflow-x-auto"><Table><TableHeader><TableRow>{columns.map(([key,label])=><TableHead key={key} className={key==="sku"||key==="name"?"":"text-right whitespace-nowrap"}><button type="button" className="inline-flex items-center gap-1" onClick={()=>changeSort(key)}>{label}<ArrowDownUp className={sort===key?"size-3 text-foreground":"size-3"}/></button></TableHead>)}<TableHead>Situação</TableHead></TableRow></TableHeader><TableBody>
-   {visible.length===0?<TableRow><TableCell colSpan={13} className="py-8 text-center text-muted-foreground">Nenhum SKU neste filtro.</TableCell></TableRow>:visible.map(row=><TableRow key={row.key}>
+   {visible.length===0?<TableRow><TableCell colSpan={14} className="py-8 text-center text-muted-foreground">Nenhum SKU neste filtro.</TableCell></TableRow>:visible.map(row=><TableRow key={row.key}>
     <TableCell className="font-medium">{row.sku}</TableCell><TableCell className="max-w-72 truncate" title={row.name}>{row.name}</TableCell><TableCell className="text-right tabular-nums">{row.units.toLocaleString("pt-BR")}</TableCell>
     <TableCell className="text-right whitespace-nowrap">{fmt(row.revenue)}</TableCell><TableCell className="text-right whitespace-nowrap">{row.missingCost?<span className="text-amber-700 dark:text-amber-400">Sem custo</span>:fmt(row.productCosts)}</TableCell>
-    {[row.fees,row.shippingCosts,row.adjustments,row.couponCosts,row.adsInvestment].map((value,i)=><TableCell key={i} className="text-right whitespace-nowrap tabular-nums">{fmt(value)}{i===4&&!adsBySkuComplete&&value!==null?<span className="text-xs text-muted-foreground"> (parcial)</span>:null}</TableCell>)}
+    {[row.fees,row.shippingCosts,row.adjustments,row.refunds,row.couponCosts,row.adsInvestment].map((value,i)=><TableCell key={i} className="text-right whitespace-nowrap tabular-nums">{fmt(value)}{i===5&&!adsBySkuComplete&&value!==null?<span className="text-xs text-muted-foreground"> (parcial)</span>:null}</TableCell>)}
     <TableCell className={"text-right font-semibold whitespace-nowrap "+(row.afterAds===null?"text-muted-foreground":row.afterAds<0?"text-red-600":"text-emerald-600")}>{fmt(row.afterAds)}</TableCell><TableCell className="text-right whitespace-nowrap">{margin(row)===null?"—":percent.format(margin(row)!)}</TableCell>
     <TableCell className="text-xs whitespace-nowrap">{row.missingCost?"Cadastrar custo":row.pendingFinancial?"Financeiro pendente":row.adsOnly?(salesComplete?"Ads sem vendas":"Sem venda registrada"):row.afterAds===null?"Cobertura pendente":"Calculado"}</TableCell>
    </TableRow>)}

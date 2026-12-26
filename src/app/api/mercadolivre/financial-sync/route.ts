@@ -59,8 +59,8 @@ export async function POST(req:NextRequest){
   const snap=sales.data?.snapshot;
   if(!sales.data||sales.data.revalidation_required||!Array.isArray(snap)||snap.length!==sales.data.record_count)throw new SyncError("As vendas ainda não foram sincronizadas para este dia.");
   if(snap.length>3000||new Set(snap.map(orderId)).size!==snap.length)throw new SyncError("Pedidos salvos inconsistentes.");
-  if(snap.some(o=>!["paid","cancelled"].includes(String(object(o).status))))throw new SyncError("Há pedidos com situação não confirmada.");
-  const paid=snap.filter(o=>object(o).status==="paid");
+  if(snap.some(o=>!["paid","cancelled","partially_refunded"].includes(String(object(o).status))))throw new SyncError("Há pedidos com situação não confirmada.");
+  const paid=snap.filter(o=>object(o).status==="paid"||object(o).status==="partially_refunded");
   const old=previous.data, same=!!old&&JSON.stringify(old.source_snapshot)===JSON.stringify(snap);
   let work:Work=same?old!.work as Work:blankWork();
   let requests=same?Number(old!.requests):0;
