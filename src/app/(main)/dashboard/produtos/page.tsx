@@ -3,9 +3,10 @@ import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ProductsDashboard } from "./_components/products-dashboard";
 import { loadProductsDashboard } from "./_lib/load-products-dashboard";
-import { PromotionsDashboard } from "./_components/promotions-dashboard";
+import { PromotionsDashboard,type PromotionPriority } from "./_components/promotions-dashboard";
 import { createClient } from "@/lib/supabase/server";
 import type { PromotionState } from "@/lib/mercadolivre/promotions";
+import { loadAbcdeDashboard } from "../curva-abcde/_lib/load-abcde-dashboard";
 
 export default async function ProductsPage({searchParams}:{searchParams:Promise<{tab?:string}>}) {
   const requested=(await searchParams).tab;
@@ -16,13 +17,15 @@ export default async function ProductsPage({searchParams}:{searchParams:Promise<
       const supabase=await createClient();
       const {data:accountId,error:accountError}=await supabase.rpc("get_active_marketplace_account_id");
       if(accountError||!accountId)throw new Error("Não foi possível identificar a conta ativa.");
-      const [{data:account,error:ae},{data:state,error:se}]=await Promise.all([
+      const [{data:account,error:ae},{data:state,error:se},curve]=await Promise.all([
         supabase.from("marketplace_accounts").select("name").eq("id",accountId).single(),
-        supabase.from("mercado_livre_promotion_syncs").select("run_id,catalog_at,started_at,updated_at,completed_at,targets,campaigns,rows,requests,error_message").eq("account_id",accountId).maybeSingle()
+        supabase.from("mercado_livre_promotion_syncs").select("run_id,catalog_at,started_at,updated_at,completed_at,targets,campaigns,rows,requests,error_message").eq("account_id",accountId).maybeSingle(),
+        tab==="promocoes"?loadAbcdeDashboard().catch(()=>null):Promise.resolve(null)
       ]);
       if(ae||se||!account)throw new Error("Não foi possível consultar promoções salvas.");
       const slot=account.name.toLowerCase().includes("penkal")?"penkal":"saopaulo";
-      return <>{navigation}<PromotionsDashboard key={String(accountId)+":"+tab} kind={tab==="cupons"?"coupon":"promotion"} slot={slot} state={state as PromotionState|null}/></>;
+      const priority:PromotionPriority|null=curve?{start:curve.period?.start??curve.currentMonth,end:curve.period?.end??curve.currentMonth,coverage:curve.coverage??null,rows:curve.rows.flatMap(r=>r.mlb?[{mlb:r.mlb,curve:r.currentCurve,sales:r.currentSales,units:r.currentUnits,revenue:r.currentRevenue}]:[])}:null;
+      return <>{navigation}<PromotionsDashboard key={String(accountId)+":"+tab} kind={tab==="cupons"?"coupon":"promotion"} slot={slot} state={state as PromotionState|null} priority={priority}/></>;
     }
     const data = await loadProductsDashboard();
     if (!data) return <>{navigation}<Alert><AlertCircle/><AlertTitle>Sem dados de produtos</AlertTitle><AlertDescription>Sincronize Produtos na Integração Mercado Livre.</AlertDescription></Alert></>;
