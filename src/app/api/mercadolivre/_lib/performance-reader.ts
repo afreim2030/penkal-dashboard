@@ -32,11 +32,51 @@ export function aggregateOrders(orders:unknown[]):Map<string,Sale>{
  }
  return map;
 }
-export async function initializePerformance(reader:ManualReader,from:string,to:string){
+export type SavedSalesDay={data_day:string;record_count:number;snapshot:unknown;revalidation_required:boolean};
+const businessDate=(value:unknown)=>{
+ if(typeof value!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)||!Number.isFinite(Date.parse(value)))throw new SyncError("Data de confirmação inválida nas vendas.");
+ const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date(value));
+ const part=(k:string)=>parts.find(p=>p.type===k)?.value;
+ return part("year")+"-"+part("month")+"-"+part("day");
+};
+// Reuse only complete, account-scoped raw sales snapshots. Business Metrics
+// deliberately retain gross orders (including cancellations/refunds).
+export async function performanceOrderSource(reader:Pick<ManualReader,"performanceOrders">,from:string,to:string,saved:SavedSalesDay[]=[]){
+ const days=new Map<string,SavedSalesDay>();
+ for(const d of saved){
+  if(d.data_day<from||d.data_day>to||days.has(d.data_day))throw new SyncError("Datas de vendas salvas divergentes ou duplicadas.");
+  if(!d.revalidation_required){
+   if(!Array.isArray(d.snapshot)||!Number.isSafeInteger(d.record_count)||d.record_count<0||d.snapshot.length!==d.record_count)throw new SyncError("Vendas salvas incompletas; sincronize vendas antes da performance.");
+   days.set(d.data_day,d);
+  }
+ }
+ const rows:unknown[]=[],seen=new Set<string>();
+ function append(values:unknown[],start:string,end:string){
+  for(const raw of values){
+   const o=obj(raw),id=o.id;
+   if(typeof id!=="string"||!/^\d{1,20}$/.test(id)||seen.has(id))throw new SyncError("Pedido duplicado ou inválido nas vendas da performance.");
+   const day=businessDate(o.date_closed);
+   if(day<start||day>end||o.currency_id!=="BRL"||!Array.isArray(o.order_items)||!o.order_items.length)throw new SyncError("Pedido fora da data, moeda ou sem itens na performance.");
+   seen.add(id);rows.push(o);
+  }
+ }
+ // Collect contiguous missing spans, not an obligatory daily API harvest.
+ // Saved zero-order days are still subject to the existing empty-result confirmation.
+ for(let day=from;day<=to;){
+  const d=days.get(day);
+  if(d){append(d.snapshot as unknown[],day,day);day=nextDay(day);continue;}
+  let end=day;
+  while(nextDay(end)<=to&&!days.has(nextDay(end)))end=nextDay(end);
+  append(await reader.performanceOrders(day,end),day,end);
+  day=nextDay(end);
+ }
+ return rows;
+}
+export async function initializePerformance(reader:ManualReader,from:string,to:string,saved:SavedSalesDay[]=[]){
  // Performance uses active listings at the start of the manual run, plus
  // every listing with gross sales in the selected period, even if now inactive.
  const ids=await reader.performanceCatalogIds(true);
- const sales=aggregateOrders(await reader.performanceOrders(from,to));
+ const sales=aggregateOrders(await performanceOrderSource(reader,from,to,saved));
  const keys=[...new Set([...ids.map(mlb),...sales.keys()])].sort();
  if(keys.length>3000)throw new SyncError("Mais de 3.000 anúncios. O período não foi aceito.");
  return keys.map(key=>sales.get(key)??{mlb:key,sku:null,title:null,sales_count:0,units_sold:0,gross_sales:0});

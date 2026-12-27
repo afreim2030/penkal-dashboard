@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import {performanceOrderSource,aggregateOrders} from "../app/api/mercadolivre/_lib/performance-reader";
+const start="2026-12-22",middle="2026-12-23",end="2026-12-24";
+const sale=(id:string,day:string,status="paid",mlb="MLB123")=>({id,status,currency_id:"BRL",date_closed:day+"T12:00:00-03:00",order_items:[{quantity:1,unit_price:20,item:{id:mlb}}]});
+const saved=(day:string,rows:unknown[],revalidation_required=false)=>({data_day:day,record_count:rows.length,snapshot:rows,revalidation_required});
+const calls:string[][]=[];
+const reader={async performanceOrders(from:string,to:string){calls.push([from,to]);return [sale("2",from),...(to!==from?[sale("3",to)]:[])];}};
+const all=await performanceOrderSource(reader,start,end,[saved(start,[sale("1",start)]),saved(middle,[sale("2",middle,"cancelled")]),saved(end,[sale("3",end)])]);
+assert.equal(calls.length,0);assert.equal(all.length,3);assert.equal(aggregateOrders(all).get("MLB123")?.sales_count,3);
+const mixed=await performanceOrderSource(reader,start,end,[saved(start,[sale("1",start)])]);
+assert.deepEqual(calls,[[middle,end]]);assert.equal(mixed.length,3);
+calls.length=0;
+assert.equal((await performanceOrderSource(reader,start,start,[saved(start,[])])).length,0);assert.equal(calls.length,0);
+await assert.rejects(()=>performanceOrderSource(reader,start,end,[saved(start,[sale("1",start)]),saved(middle,[sale("1",middle)]),saved(end,[])]),/duplicado/);
+await assert.rejects(()=>performanceOrderSource(reader,start,start,[saved(start,[sale("1",middle)])]),/fora da data/);
+await assert.rejects(()=>performanceOrderSource(reader,start,start,[{...saved(start,[sale("1",start)]),record_count:2}]),/incompletas/);
+await performanceOrderSource(reader,start,start,[saved(start,[sale("1",start)],true)]);assert.deepEqual(calls,[[start,start]]);
+console.log("OK: reutilização integral, períodos faltantes, dia vazio, duplicidades, data inválida, quantidade divergente e revalidação.");
