@@ -15,7 +15,7 @@ export default async function SalesPage() {
           <AlertCircle />
           <AlertTitle>Sem período completo de vendas</AlertTitle>
           <AlertDescription>
-            Importe um relatório de vendas e confirme a cobertura para liberar os indicadores.
+            Sincronize as vendas dos dias encerrados na Integração Mercado Livre para liberar os indicadores. O histórico de planilhas já salvo também é aproveitado.
           </AlertDescription>
         </Alert>
       );

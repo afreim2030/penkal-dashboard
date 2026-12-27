@@ -156,7 +156,11 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
   const latest = data.latestDay;
   const previous = data.previousDay;
   const weekday = data.sameWeekdayPreviousWeek;
-  const maxDailyUnits = Math.max(1, ...data.daily.map((row) => row.units));
+  const cutoff = new Date(`${latest.date}T12:00:00Z`);
+  cutoff.setUTCDate(cutoff.getUTCDate() - 44);
+  const daily = data.daily.filter(row => row.date && row.date >= cutoff.toISOString().slice(0, 10));
+  const maxDailyUnits = Math.max(1, ...daily.map((row) => row.units));
+  const completeLast30 = data.weekdays.reduce((sum, row) => sum + row.daysObserved, 0);
   const topHours = [...data.hourly].sort((a, b) => b.units - a.units).slice(0, 8);
   const maxHourlyUnits = Math.max(1, ...topHours.map((row) => row.units));
   const partialExists = data.coverage.maxCoveredDate && data.coverage.maxCoveredDate !== data.coverage.maxCompleteDate;
@@ -219,7 +223,7 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
           <div><p className="text-muted-foreground text-xs">Último dia completo · {formatDate(latest.date)}</p><strong className="text-xl tabular-nums">{integer.format(latest.cancelledOrders??0)} pedidos · {latest.cancelledRevenue===undefined?"—":currency.format(latest.cancelledRevenue)}</strong></div>
           <div><p className="text-muted-foreground text-xs">Mês até o último dia completo</p><strong className="text-xl tabular-nums">{data.periods.monthToDate?.cancelledOrders===undefined?"—":integer.format(data.periods.monthToDate.cancelledOrders)+" pedidos"} · {data.periods.monthToDate?.cancelledRevenue===undefined?"—":currency.format(data.periods.monthToDate.cancelledRevenue)}</strong></div>
         </CardContent>
-        <CardContent className="max-h-64 overflow-auto"><Table><TableHeader><TableRow><TableHead>Dia</TableHead><TableHead className="text-right">Pedidos</TableHead><TableHead className="text-right">Valor cancelado</TableHead></TableRow></TableHeader><TableBody>{data.daily.filter(r=>r.cancelledOrders>0).slice().reverse().map(r=><TableRow key={r.date}><TableCell>{formatDate(r.date)}</TableCell><TableCell className="text-right">{integer.format(r.cancelledOrders)}</TableCell><TableCell className="text-right">{r.cancelledRevenue===undefined?"—":currency.format(r.cancelledRevenue)}</TableCell></TableRow>)}</TableBody></Table></CardContent>
+        <CardContent className="max-h-64 overflow-auto"><Table><TableHeader><TableRow><TableHead>Dia</TableHead><TableHead className="text-right">Pedidos</TableHead><TableHead className="text-right">Valor cancelado</TableHead></TableRow></TableHeader><TableBody>{daily.filter(r=>r.cancelledOrders>0).slice().reverse().map(r=><TableRow key={r.date}><TableCell>{formatDate(r.date)}</TableCell><TableCell className="text-right">{integer.format(r.cancelledOrders)}</TableCell><TableCell className="text-right">{r.cancelledRevenue===undefined?"—":currency.format(r.cancelledRevenue)}</TableCell></TableRow>)}</TableBody></Table></CardContent>
       </Card>
       <div className="grid gap-4 lg:grid-cols-2">
         <PeriodCard title="Últimos 7 dias completos" period={data.periods.last7} previous={data.periods.previous7} />
@@ -234,10 +238,10 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
         <Card>
           <CardHeader>
             <CardTitle>Evolução diária</CardTitle>
-            <CardDescription>Unidades válidas por dia; dias parciais ficam sinalizados.</CardDescription>
+            <CardDescription>Unidades válidas nos últimos 45 dias; dias parciais ficam sinalizados.</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            {data.daily.map((row) => (
+            {daily.map((row) => (
               <div key={row.date} className="grid grid-cols-[82px_1fr_64px] items-center gap-3 text-sm">
                 <div className="flex flex-col">
                   <span className="font-medium">{formatDate(row.date).slice(0, 5)}</span>
@@ -264,7 +268,7 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
         <Card>
           <CardHeader>
             <CardTitle>Horários mais fortes</CardTitle>
-            <CardDescription>Últimos até 30 dias completos disponíveis.</CardDescription>
+            <CardDescription>{completeLast30}/30 dias com cobertura na janela recente; horário de Brasília (API: confirmação da venda).</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {topHours.map((row) => (
@@ -286,7 +290,7 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
       <Card>
         <CardHeader>
           <CardTitle>Top SKUs por unidades</CardTitle>
-          <CardDescription>Ranking consolidado por SKU nos últimos até 30 dias completos.</CardDescription>
+          <CardDescription>Ranking consolidado por SKU: {completeLast30}/30 dias com cobertura na janela recente.</CardDescription>
         </CardHeader>
         <CardContent>
           <Table>
@@ -365,7 +369,7 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
             <div className="flex items-start gap-2">
               <Badge variant="outline">Cancelamentos</Badge>
               <p className="text-muted-foreground">
-                Status cancelados e reembolsos negativos são retirados dos indicadores.
+                Pedidos cancelados e reembolsos totais confirmados ficam fora das vendas válidas. Reembolsos parciais da API não são descontados, por opção operacional.
               </p>
             </div>
             <div className="flex items-start gap-2">
@@ -377,8 +381,7 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
             <div className="flex items-start gap-2">
               <AlertCircle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               <p className="text-muted-foreground">
-                O faturamento prioriza Receita bruta do relatório e usa campos financeiros de fallback apenas quando ela
-                está ausente.
+                O faturamento bruto das vendas válidas combina o histórico importado e os pedidos da API, sem duplicar dias. Para a API, usa o preço unitário multiplicado pela quantidade.
               </p>
             </div>
           </CardContent>

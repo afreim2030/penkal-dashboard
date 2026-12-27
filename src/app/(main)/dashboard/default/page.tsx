@@ -15,7 +15,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
           <AlertCircle />
           <AlertTitle>Dados insuficientes</AlertTitle>
           <AlertDescription>
-            Importe os relatórios principais do Mercado Livre para montar o dashboard.
+            Sincronize os dados na Integração Mercado Livre. O histórico já salvo também é aproveitado.
           </AlertDescription>
         </Alert>
       );

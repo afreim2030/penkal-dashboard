@@ -12,7 +12,9 @@ function shiftDate(date: string, days: number) {
 }
 
 function validDate(value: string | undefined) {
-  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const timestamp = Date.parse(`${value}T12:00:00Z`);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
 }
 
 function buildMonthComparison(sales: NonNullable<Awaited<ReturnType<typeof loadSalesDashboard>>>, requestedStart?: string, requestedEnd?: string) {
@@ -20,9 +22,11 @@ function buildMonthComparison(sales: NonNullable<Awaited<ReturnType<typeof loadS
   if (!asOf) return null;
   const defaultStart = `${asOf.slice(0, 8)}01`;
   const defaultEnd = asOf;
-  const start = validDate(requestedStart) ? requestedStart! : defaultStart;
-  const end = validDate(requestedEnd) && requestedEnd! >= start ? (requestedEnd! > asOf ? asOf : requestedEnd!) : defaultEnd;
-  if(end<start)return null;
+  const earliest = sales.coverage.minCompleteDate ?? defaultStart;
+  const proposedStart = validDate(requestedStart) ? requestedStart! : defaultStart;
+  const proposedEnd = validDate(requestedEnd) ? requestedEnd! : defaultEnd;
+  const start = proposedStart > asOf || proposedStart < earliest ? (proposedStart < earliest ? earliest : asOf) : proposedStart;
+  const end = proposedEnd > asOf ? asOf : proposedEnd < start ? start : proposedEnd;
   const days = Math.round((Date.parse(`${end}T12:00:00Z`) - Date.parse(`${start}T12:00:00Z`)) / 86_400_000) + 1;
   const previousStart = shiftDate(start, -days);
   const completeRevenue = new Map(sales.daily.filter((row) => row.coverageStatus === "complete" && row.date).map((row) => [row.date as string, row.revenue]));
@@ -33,7 +37,7 @@ function buildMonthComparison(sales: NonNullable<Awaited<ReturnType<typeof loadS
   });
   const currentRevenue = daily.reduce((sum, row) => sum + (row.current ?? 0), 0);
   const previousRevenue = daily.reduce((sum, row) => sum + (row.previous??0), 0);
-  return { asOf, start, end, previousStart, previousEnd: shiftDate(start, -1), currentRevenue, previousRevenue, currentDays:daily.filter(r=>r.current!==null).length, previousDays:daily.filter(r=>r.previous!==null).length, daily };
+  return { asOf, earliest, start, end, previousStart, previousEnd: shiftDate(start, -1), currentRevenue, previousRevenue, currentDays:daily.filter(r=>r.current!==null).length, previousDays:daily.filter(r=>r.previous!==null).length, daily };
 }
 
 export async function loadMainDashboard(filters: { start?: string; end?: string } = {}) {
