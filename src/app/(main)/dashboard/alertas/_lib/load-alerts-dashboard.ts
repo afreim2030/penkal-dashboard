@@ -1,6 +1,5 @@
 import { loadFullInboundsDashboard } from "@/app/(main)/dashboard/envios-full/_lib/load-full-inbounds-dashboard";
 import { loadProductsDashboard } from "@/app/(main)/dashboard/produtos/_lib/load-products-dashboard";
-import { loadPerformanceDashboard } from "@/app/(main)/dashboard/performance/_lib/load-performance-dashboard";
 import type { FullApiOverview } from "@/lib/mercadolivre/full-overview";
 import { createClient } from "@/lib/supabase/server";
 
@@ -12,24 +11,24 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
   const supabase = await createClient();
   const { data: authData } = await supabase.auth.getUser();
   if (!authData.user) throw new Error("Usuário não autenticado.");
-  const [products, performance, inbounds, conflictsResult, campaignsResult, listingsResult, latestListingsImportResult, latestAdsImportResult, visitsWithoutAdsResult, fullResult, adsResult] = await Promise.all([
-    loadProductsDashboard(), loadPerformanceDashboard(), loadFullInboundsDashboard(),
-    supabase.from("sales_import_conflicts").select("id, conflict_type, sale_number, sku_raw, mlb_raw, created_at").is("resolved_at", null).order("created_at", { ascending: false }).limit(20),
+  const { data: accountId, error: accountError } = await supabase.rpc("get_active_marketplace_account_id");
+  if(accountError||!accountId)throw new Error("Não foi possível identificar a conta ativa.");
+  const [products, inbounds, conflictsResult, campaignsResult, listingsResult, latestListingsImportResult, fullResult, contextResult] = await Promise.all([
+    loadProductsDashboard(), loadFullInboundsDashboard(),
+    supabase.from("sales_import_conflicts").select("id, conflict_type, sale_number, sku_raw, mlb_raw, created_at").eq("account_id",accountId).is("resolved_at", null).order("created_at", { ascending: false }).limit(20),
     supabase.rpc("get_campaign_history_data"),
-    supabase.from("listings").select("mlb,title,status,current_price,promotional_price,updated_at").order("updated_at", { ascending: false }),
-    supabase.from("imports").select("created_at").eq("import_type", "listings").in("status", ["completed", "completed_with_errors"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("imports").select("id").eq("import_type", "ad_metrics").in("status", ["completed", "completed_with_errors"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.rpc("get_listings_with_visits_without_ads"),
+    supabase.from("listings").select("mlb,title,status,current_price,promotional_price,updated_at").eq("account_id",accountId).order("updated_at", { ascending: false }),
+    supabase.from("imports").select("created_at").eq("account_id",accountId).eq("import_type", "listings").in("status", ["completed", "completed_with_errors"]).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.rpc("get_full_api_overview"),
-    supabase.rpc("get_ads_dashboard_data",{p_start:null,p_end:null}),
+    supabase.rpc("get_operational_alert_context"),
   ]);
-  for (const result of [conflictsResult, campaignsResult, listingsResult, latestListingsImportResult, latestAdsImportResult]) {
+  for (const result of [conflictsResult, campaignsResult, listingsResult, latestListingsImportResult]) {
     if (result.error) throw new Error(`Não foi possível concluir a varredura de alertas: ${result.error.message}`);
   }
   const alerts: OperationalAlert[] = [];
   for (const conflict of conflictsResult.data ?? []) alerts.push({ id: `sales-conflict-${conflict.id}`, severity: "critical", category: "Vendas", title: "Conflito de importação de venda", description: [conflict.sale_number ? `Venda ${conflict.sale_number}` : null, conflict.sku_raw ? `SKU ${conflict.sku_raw}` : null, conflict.conflict_type].filter(Boolean).join(" · "), href: "/importar-dados" });
   const fullApi=fullResult.data as FullApiOverview|null;
-  if(fullResult.error||adsResult.error) throw new Error("Não foi possível consultar os dados de integração dos alertas.");
+  if(fullResult.error||contextResult.error) throw new Error("Não foi possível consultar os dados de integração dos alertas.");
   if(fullApi){
     const bySku=new Map((products?.products??[]).map(p=>[p.sku,p]));
     const days=products?.asOf.salesDaysAvailable??0;
@@ -47,86 +46,37 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
 
   const campaignData = campaignsResult.data as { campaigns?: Array<{ campaignName: string; daysWithoutChange: number; acos: number | null; roas: number | null }> } | null;
   for (const campaign of (campaignData?.campaigns ?? []).filter((row) => row.daysWithoutChange >= 14).slice(0, 20)) {
-    alerts.push({ id: `campaign-stale-${campaign.campaignName}`, severity: "warning", category: "Publicidade", title: "Campanha sem alteração há 14+ dias", description: campaign.campaignName, value: `${campaign.daysWithoutChange} dias`, href: "/dashboard/publicidade" });
+    alerts.push({ id: `campaign-stale-${campaign.campaignName}`, severity: "warning", category: "Publicidade", title: "Campanha sem alteração registrada há 14+ dias", description: campaign.campaignName, value: `${campaign.daysWithoutChange} dias`, href: "/dashboard/publicidade" });
   }
-  const adsData=adsResult.data as {period?:{start:string;end:string};campaigns?:Array<{campaignName:string;acos:number|null}>}|null;
-  for (const campaign of (adsData?.campaigns ?? []).filter((row) => row.acos !== null && row.acos >= 0.35).slice(0, 15)) {
-    alerts.push({ id: `campaign-acos-${campaign.campaignName}`, severity: "warning", category: "Publicidade", title: "ACOS alto: revisar campanha", description: `${campaign.campaignName} · ${adsData?.period?.start??""} a ${adsData?.period?.end??""}`, value: `${((campaign.acos ?? 0) * 100).toFixed(1).replace(".", ",")}%`, href: "/dashboard/publicidade" });
+  type AlertContext = {
+    period:{start:string|null;end:string|null};
+    coverage:{performanceDays:number;adsDays:number};
+    catalogApiAt:string|null;
+    campaigns:Array<{campaignName:string;acos:number|null}>;
+    ads:Array<{mlb:string;title:string|null;impressions:number;clicks:number}>;
+    noSales:Array<{mlb:string;title:string;visits:number;sales:number}>;
+    noAds:Array<{mlb:string;title:string;visits:number}>;
+  };
+  const ctx=contextResult.data as AlertContext|null;
+  if(!ctx)throw new Error("Não foi possível conferir a cobertura integrada dos alertas.");
+  const fmt=(d:string|null)=>d?d.split("-").reverse().join("/"):"—";
+  const period=`${fmt(ctx.period.start)} a ${fmt(ctx.period.end)}`;
+  if(ctx.coverage.adsDays!==7||ctx.coverage.performanceDays!==7){
+    alerts.push({id:"alert-coverage-partial",severity:"info",category:"Publicidade",title:"Cobertura parcial de publicidade ou performance",description:`${period} · Ads por MLB: ${ctx.coverage.adsDays}/7 · Performance: ${ctx.coverage.performanceDays}/7. Alertas que dependem de dados incompletos não foram calculados.`,href:"/dashboard/integracao-mercadolivre"});
   }
-  const latestAdsImport = latestAdsImportResult.data;
-  const latestAdsRowsResult = latestAdsImport
-    ? await supabase.from("ad_metrics").select("mlb_raw,ad_title,status,impressions,clicks,period_start,period_end").eq("import_id", latestAdsImport.id)
-    : { data: [], error: null };
-  if (latestAdsRowsResult.error) throw new Error(`Não foi possível carregar o último relatório de publicidade: ${latestAdsRowsResult.error.message}`);
-
-  type AdsAlertRow = { mlb: string | null; title: string | null; impressions: number; clicks: number; periodStart: string | null; periodEnd: string | null };
-  const latestAdsMlbs = [...new Set((latestAdsRowsResult.data ?? [])
-    .map((metric) => String(metric.mlb_raw ?? "").trim().toUpperCase())
-    .filter(Boolean))];
-  const activeListingMlbs = new Set<string>();
-  for (let index = 0; index < latestAdsMlbs.length; index += 100) {
-    const { data: listingStatuses, error: listingStatusesError } = await supabase
-      .from("listings")
-      .select("mlb,status")
-      .in("mlb", latestAdsMlbs.slice(index, index + 100));
-    if (listingStatusesError) throw new Error(`Não foi possível conferir o status dos anúncios de Ads: ${listingStatusesError.message}`);
-    for (const listing of listingStatuses ?? []) {
-      const status = String(listing.status ?? "")
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .trim()
-        .toLocaleLowerCase("pt-BR");
-      if (status === "ativo" || status === "active") {
-        activeListingMlbs.add(String(listing.mlb ?? "").trim().toUpperCase());
-      }
-    }
+  for(const campaign of ctx.campaigns.filter(row=>row.acos!==null&&row.acos>=0.35).slice(0,15)){
+    alerts.push({id:`campaign-acos-${campaign.campaignName}`,severity:"warning",category:"Publicidade",title:"ACOS alto: revisar campanha",description:`${campaign.campaignName} · ${period}`,value:`${((campaign.acos??0)*100).toFixed(1).replace(".",",")}%`,href:"/dashboard/publicidade"});
   }
-  const adsByMlb = new Map<string, AdsAlertRow>();
-  for (const metric of latestAdsRowsResult.data ?? []) {
-    const normalizedMlb = String(metric.mlb_raw ?? "").trim().toUpperCase();
-    const adsStatus = String(metric.status ?? "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .trim()
-      .toLocaleLowerCase("pt-BR");
-    if (!normalizedMlb || !activeListingMlbs.has(normalizedMlb)) continue;
-    if (adsStatus !== "ativo" && adsStatus !== "active") continue;
-    const key = normalizedMlb;
-    const current = adsByMlb.get(key);
-    if (current) {
-      current.impressions += Number(metric.impressions ?? 0);
-      current.clicks += Number(metric.clicks ?? 0);
-    } else {
-      adsByMlb.set(key, {
-        mlb: metric.mlb_raw ?? null,
-        title: metric.ad_title ?? null,
-        impressions: Number(metric.impressions ?? 0),
-        clicks: Number(metric.clicks ?? 0),
-        periodStart: metric.period_start ?? null,
-        periodEnd: metric.period_end ?? null,
-      });
-    }
+  for(const row of ctx.ads.filter(row=>row.impressions===0)){
+    alerts.push({id:`ads-no-impressions-${row.mlb}`,severity:"warning",category:"Publicidade",title:"Anúncio sem impressões",description:`${row.mlb} · ${row.title??"Sem título"} · ${period}`,value:"0 impressões",href:"/dashboard/publicidade"});
   }
-  const adsListings = [...adsByMlb.values()].sort((left, right) => right.impressions - left.impressions);
-  const adImpressions = (row: AdsAlertRow) => row.impressions;
-  const adClicks = (row: AdsAlertRow) => row.clicks;
-  const adCtr = (row: AdsAlertRow) => row.impressions > 0 ? row.clicks / row.impressions : 0;
-  const adsPeriodStart = adsListings.map((row) => row.periodStart).filter((value): value is string => Boolean(value)).sort()[0];
-  const adsPeriodEnd = adsListings.map((row) => row.periodEnd).filter((value): value is string => Boolean(value)).sort().at(-1);
-  const adsPeriod = adsPeriodStart && adsPeriodEnd
-    ? `${adsPeriodStart.split("-").reverse().join("/")}–${adsPeriodEnd.split("-").reverse().join("/")}`
-    : "último relatório";
-
-  for (const row of adsListings.filter((row) => adImpressions(row) === 0)) {
-    alerts.push({ id: `ads-no-impressions-${row.mlb ?? row.title ?? "unknown"}`, severity: "warning", category: "Publicidade", title: "Anúncio sem impressões (planilha)", description: `${row.mlb ?? "Anúncio sem MLB"} · ${row.title ?? "Sem título"} · ${adsPeriod}`, value: "0 impressões", href: "/dashboard/publicidade" });
+  for(const row of ctx.ads.filter(row=>row.impressions>=1000&&row.clicks/row.impressions<0.003)){
+    alerts.push({id:`ads-low-ctr-${row.mlb}`,severity:"warning",category:"Publicidade",title:"Muitas impressões e CTR baixo",description:`${row.mlb} · ${row.title??"Sem título"} · ${period}`,value:`${row.impressions.toLocaleString("pt-BR")} imp. · CTR ${(row.clicks/row.impressions*100).toFixed(2).replace(".",",")}%`,href:"/dashboard/publicidade"});
   }
-  for (const row of adsListings.filter((row) => adImpressions(row) >= 1000 && adCtr(row) < 0.003)) {
-    const ctr = (adCtr(row) * 100).toFixed(2).replace(".", ",");
-    alerts.push({ id: `ads-low-ctr-${row.mlb ?? row.title ?? "unknown"}`, severity: "warning", category: "Publicidade", title: "Muitas impressões e CTR baixo (planilha)", description: `${row.mlb ?? "Anúncio sem MLB"} · ${row.title ?? "Sem título"} · ${adsPeriod}`, value: `${adImpressions(row).toLocaleString("pt-BR")} imp. · CTR ${ctr}%`, href: "/dashboard/publicidade" });
-  }
-
   const latestListingsImportAt = latestListingsImportResult.data?.created_at;
-  const activeWithoutPromotion = (listingsResult.data ?? []).filter((listing) => {
+  // A API de catálogo não confirma promoções: não compare o preço atualizado com promoção antiga.
+  const promotionsCurrent=Boolean(latestListingsImportAt&&(!ctx.catalogApiAt||Date.parse(latestListingsImportAt)>=Date.parse(ctx.catalogApiAt)));
+  const activeWithoutPromotion = (promotionsCurrent?listingsResult.data??[]:[]).filter((listing) => {
     if (!latestListingsImportAt || new Date(listing.updated_at).getTime() < new Date(latestListingsImportAt).getTime()) return false;
     const status = String(listing.status ?? "").trim().toLocaleLowerCase("pt-BR");
     const currentPrice = Number(listing.current_price ?? 0);
@@ -134,25 +84,16 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
     return status === "ativo" && currentPrice > 0 && (promotionalPrice === null || promotionalPrice <= 0 || promotionalPrice >= currentPrice);
   });
   for (const listing of activeWithoutPromotion) {
-    alerts.push({ id: `listing-no-promotion-${listing.mlb}`, severity: "info", category: "Publicidade", title: "Anúncio ativo sem promoção", description: `${listing.mlb} · ${listing.title}`, value: `R$ ${Number(listing.current_price).toFixed(2).replace(".", ",")}`, href: "/dashboard/produtos" });
+    alerts.push({ id: `listing-no-promotion-${listing.mlb}`, severity: "info", category: "Publicidade", title: "Anúncio ativo sem promoção (planilha)", description: `${listing.mlb} · ${listing.title}`, value: `R$ ${Number(listing.current_price).toFixed(2).replace(".", ",")}`, href: "/dashboard/produtos" });
   }
-  for (const row of (performance?.visitsWithoutSales ?? []).filter((row) => row.visits >= 20)) {
-    alerts.push({ id: `visits-no-sales-${row.mlb ?? row.sku ?? "unknown"}`, severity: "warning", category: "Publicidade", title: "Visitas sem vendas", description: `${row.mlb ?? row.sku ?? "Anúncio não vinculado"} · ${row.visits} visitas no período`, value: "0 vendas", href: "/dashboard/performance" });
-  }
-
-  if (visitsWithoutAdsResult.error) throw new Error(`Não foi possível identificar anúncios com visitas sem Ads: ${visitsWithoutAdsResult.error.message}`);
-  for (const row of visitsWithoutAdsResult.data ?? []) {
-    const period = row.period_start && row.period_end
-      ? `${row.period_start.split("-").reverse().join("/")}–${row.period_end.split("-").reverse().join("/")}`
-      : "período atual";
-    alerts.push({ id: `ads-visits-no-ads-${row.mlb ?? "unknown"}`, severity: "info", category: "Publicidade", title: "Anúncio com visitas e sem Ads no relatório importado", description: `${row.mlb ?? "Anúncio sem MLB"} · ${row.title ?? "Sem título"} · ${period}`, value: `${Number(row.visits ?? 0).toLocaleString("pt-BR")} visitas`, href: "/dashboard/performance" });
-  }
-
+  if(!promotionsCurrent)alerts.push({id:"listing-promotion-coverage",severity:"info",category:"Publicidade",title:"Dados de promoção não confirmados",description:"A sincronização de produtos confirma preço e status, mas não confirma promoções. Não foram gerados alertas de ausência de promoção usando dados antigos.",href:"/dashboard/produtos"});
+  for(const row of ctx.noSales)alerts.push({id:`visits-no-sales-${row.mlb}`,severity:"warning",category:"Publicidade",title:"Visitas sem vendas",description:`${row.mlb} · ${row.title} · ${period}`,value:`${row.visits.toLocaleString("pt-BR")} visitas · 0 vendas`,href:"/dashboard/performance"});
+  for(const row of ctx.noAds)alerts.push({id:`ads-visits-no-ads-${row.mlb}`,severity:"info",category:"Publicidade",title:"Visitas sem atividade de Ads registrada",description:`${row.mlb} · ${row.title} · ${period}`,value:`${row.visits.toLocaleString("pt-BR")} visitas`,href:"/dashboard/performance"});
   if (alerts.length > 0) {
-    const { error } = await supabase.from("operational_tasks").upsert(alerts.map((alert) => ({ alert_key: alert.id, created_by: authData.user.id, title: alert.title, description: alert.description, category: alert.category, priority: alert.severity === "critical" ? "critical" : alert.severity === "warning" ? "high" : "medium", status: "pending" })), { onConflict: "alert_key", ignoreDuplicates: true });
+    const { error } = await supabase.from("operational_tasks").upsert(alerts.map((alert) => ({ account_id: accountId, alert_key: alert.id, created_by: authData.user.id, title: alert.title, description: alert.description, category: alert.category, priority: alert.severity === "critical" ? "critical" : alert.severity === "warning" ? "high" : "medium", status: "pending" })), { onConflict: "account_id,alert_key", ignoreDuplicates: true });
     if (error) throw new Error(`Não foi possível sincronizar os alertas com as tarefas: ${error.message}`);
   }
-  const { data: resolved, error: resolvedError } = await supabase.from("alert_resolutions").select("alert_key, resolved_at").order("resolved_at", { ascending: false });
+  const { data: resolved, error: resolvedError } = await supabase.from("alert_resolutions").select("alert_key, resolved_at").eq("account_id",accountId).order("resolved_at", { ascending: false });
   if (resolvedError) throw new Error(`Não foi possível conferir os alertas resolvidos: ${resolvedError.message}`);
   const resolvedItems = (resolved ?? []).map((row) => ({ alertKey: row.alert_key, resolvedAt: row.resolved_at }));
   // Para anúncios sem promoção, uma resolução vale somente até a próxima importação.
