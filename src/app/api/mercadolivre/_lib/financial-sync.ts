@@ -69,7 +69,18 @@ export function freightFor(o:unknown,shipment:ShipmentFinance|null):number[]|nul
  if(!order)return null;
  const expected:Record<string,number>={};
  for(const line of items){const code=mlb(object(line.item).id);expected[code]=(expected[code]??0)+quantity(line.quantity);}
- if(Object.keys(expected).length!==Object.keys(order.items).length||Object.entries(expected).some(([id,q])=>order.items[id]!==q))return null;
+ if(Object.keys(expected).length!==Object.keys(order.items).length||Object.entries(expected).some(([id,q])=>order.items[id]!==q)){
+  // For a partial refund, the shipment can contain fewer units than the
+  // original sale. Only accept a single original line, the same product,
+  // one order in the shipment, and the entire verified seller freight.
+  const [code]=Object.keys(expected);
+  const shipped=order.items[code];
+  if(object(o).status==="partially_refunded"&&items.length===1&&Object.keys(expected).length===1&&
+    Object.keys(order.items).length===1&&Object.keys(shipment!.orders).length===1&&
+    Number.isSafeInteger(shipped)&&shipped>0&&shipped<expected[code]&&order.quantity===shipped&&
+    Number.isSafeInteger(order.cost)&&order.cost>=0&&order.cost===shipment!.cost)return [order.cost];
+  return null;
+ }
  return allocate(order.cost,items.map(l=>quantity(l.quantity)));
 }
 export function couponsFor(o:unknown,raw:unknown):number[]|null{

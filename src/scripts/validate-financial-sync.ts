@@ -24,4 +24,13 @@ assert.equal(resultsFor(partial,orderFinance(partial),null,[200])[0].ready,false
 const chargeback={...partial,financial_payments:[{id:"10",status:"charged_back",refundedAmount:1900}]};
 assert.equal(resultsFor(chargeback,orderFinance(chargeback),[100],[200])[0].ready,false);
 assert.equal(resultsFor(partial,orderFinance(partial,{...partial,status:"cancelled"}),[100],[200])[0].ready,false);
+const partialShipment=shipmentFinance({receiver:{cost:0},senders:[{user_id:"777",cost:17.13}]},[{order_id:"100",item_id:"MLB7722539096",quantity:5,sender_id:"777"}],"777");
+assert.deepEqual(freightFor(partial,partialShipment),[1713]);
+assert.equal(resultsFor(partial,orderFinance(partial),freightFor(partial,partialShipment),[66])[0].ready,true);
+assert.equal(freightFor({...partial,status:"paid"},partialShipment),null);
+assert.equal(freightFor({...partial,order_items:[{...partial.order_items[0],item:{id:"MLB999"}}]},partialShipment),null);
+assert.equal(freightFor({...partial,order_items:[{...partial.order_items[0],quantity:4}]},partialShipment),null);
+assert.equal(freightFor({...partial,order_items:[{...partial.order_items[0],quantity:3},{...partial.order_items[0],quantity:3}]},partialShipment),null);
+assert.equal(freightFor(partial,{cost:1713,orders:{...partialShipment.orders,"101":{cost:0,quantity:1,items:{MLB999:1}}}}),null);
+assert.equal(freightFor(partial,{...partialShipment,cost:1800}),null);
 console.log("OK: tarifas, frete compartilhado entre pedidos, cupons, estornos, ausências e rateio exato.");
