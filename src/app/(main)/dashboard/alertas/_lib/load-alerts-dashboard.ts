@@ -1,4 +1,4 @@
-import type { PromotionState } from "@/lib/mercadolivre/promotions";
+import { isCouponPromotion,type PromotionState } from "@/lib/mercadolivre/promotions";
 import { loadFullInboundsDashboard } from "@/app/(main)/dashboard/envios-full/_lib/load-full-inbounds-dashboard";
 import { loadProductsDashboard } from "@/app/(main)/dashboard/produtos/_lib/load-products-dashboard";
 import type { FullApiOverview } from "@/lib/mercadolivre/full-overview";
@@ -81,8 +81,8 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
   const promotionsCurrent=!apiCurrent&&Boolean(latestListingsImportAt&&(!ctx.catalogApiAt||Date.parse(latestListingsImportAt)>=Date.parse(ctx.catalogApiAt)));
   const latestPromotionAt=apiCurrent?promo?.completed_at:latestListingsImportAt;
   if(apiCurrent&&promo){
-    const unknown=promo.rows.filter(r=>!Array.isArray(r.offers)||r.offers.some(p=>!["started","pending","candidate","finished"].includes(p.status)));
-    for(const r of promo.rows.filter(r=>Array.isArray(r.offers)&&r.offers.every(p=>["candidate","pending","finished"].includes(p.status)))){
+    const unknown=promo.rows.filter(r=>!Array.isArray(r.offers)||r.offers.filter(p=>!isCouponPromotion(p.type)).some(p=>!["started","pending","candidate","finished"].includes(p.status)));
+    for(const r of promo.rows.filter(r=>Array.isArray(r.offers)&&r.offers.filter(p=>!isCouponPromotion(p.type)).every(p=>["candidate","pending","finished"].includes(p.status)))){
       alerts.push({id:`listing-no-promotion-${r.mlb}`,severity:"info",category:"Publicidade",title:"Anúncio ativo sem promoção (API)",description:`${r.mlb} · ${r.title}`,href:"/dashboard/produtos?tab=promocoes"});
     }
     if(unknown.length)alerts.push({id:"listing-promotion-coverage",severity:"info",category:"Publicidade",title:"Promoções parcialmente confirmadas",description:`${unknown.length} anúncio(s) sem situação confirmada na API. Não foram classificados como sem promoção.`,href:"/dashboard/produtos?tab=promocoes"});
