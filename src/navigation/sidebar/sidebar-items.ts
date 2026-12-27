@@ -68,6 +68,7 @@ export const sidebarItems: NavGroup[] = [
         url: "/dashboard/default",
         icon: LayoutDashboard,
       },
+      { id: "daily-skill", title: "Gestão Diária", url: "/dashboard/gestao-diaria", icon: Sparkles },
       {
         id: "ml-integration",
         title: "Integração Mercado Livre",
