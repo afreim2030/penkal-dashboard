@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import PerformancePanel from "./performance-panel";
+import {syncPromotions} from "@/lib/mercadolivre/sync-promotions";
 import {readSyncResponse,type SyncProgress} from "@/lib/mercadolivre/sync-progress";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
   {key:"vendas",name:"Vendas",detail:"Pedidos e financeiro operacional por SKU dos dias encerrados (sem dados pessoais)."},
-  {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status e identificação dos anúncios."},
+  {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status, identificação e campanhas promocionais dos anúncios ativos."},
   {key:"publicidade",name:"Publicidade",detail:"Métricas Product Ads por MLB dos dias encerrados ainda sem dados."},
   {key:"full",name:"Estoque Full",detail:"Planejamento de reposição e estoque informado por esse recurso Full."}
 ] as const;
@@ -198,6 +199,17 @@ export default function IntegrationPage(){
                 output.push({category,ok:false,warning:true,pending:true,message:message+" · Vendas salvas. Financeiro: "+error+" Clique em Sincronizar quando liberado para retomar; etapas anteriores preservadas."});
                 setResults(p=>({...p,[slot]:[...output]}));
                 if(error.includes("429")||error.includes("limite da API")||error.includes("(401)")||error.includes("(403)"))break;
+              }
+            }else if(category==="produtos"&&!emptyWarning){
+              try{
+                report(slot,category,{label:"Consultando promoções dos anúncios ativos"});
+                const promotions=await syncPromotions(slot,p=>report(slot,category,{label:"Promoções dos anúncios ativos",done:p.done,total:p.total,requests:p.requests}),()=>mounted.current,true);
+                output.push({category,ok:true,warning:promotions.unknown>0,pending:false,message:message+" · Promoções: "+promotions.done+"/"+promotions.total+" anúncios consultados"+(promotions.unknown?" · "+promotions.unknown+" não confirmados.":" · Concluído.")});
+              }catch(e){
+                const reason=e instanceof Error?e.message:"Falha na consulta de promoções.";
+                output.push({category,ok:true,warning:true,pending:true,message:message+" · Catálogo salvo. Promoções: "+reason+" Continue na aba Produtos > Promoções."});
+                setResults(p=>({...p,[slot]:[...output]}));
+                if(reason.includes("429")||reason.includes("(401)")||reason.includes("(403)"))break;
               }
             }else output.push({category,ok:!emptyWarning,warning:warning||pending,pending,message});
             setResults(p=>({...p,[slot]:[...output]}));

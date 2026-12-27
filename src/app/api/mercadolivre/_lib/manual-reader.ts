@@ -60,6 +60,7 @@ const ERROR_CODES = new Set([
   "POLICY_DENIED","INVALID_GRANT","INVALID_OPERATOR_USER_ID","IP_NOT_ALLOWED","BLOCKED_BY_POLICY"
 ]);
 function resourceName(path:string) {
+  if(path.startsWith("/seller-promotions/")) return "Promoções";
   if(path==="/orders/search") return "Vendas";
   if(path.startsWith("/shipments/")) return "Financeiro: custos de envio";
   if(path.startsWith("/orders/")) return "Financeiro: pedidos";
@@ -355,6 +356,14 @@ export class ManualReader {
       this.progress("Consultando dados dos anúncios",rows.length,list.length);
     }
     return rows;
+  }
+  async sellerPromotions() {
+    const seller=id(this.connection.seller_id);
+    return array(obj(await this.request("/seller-promotions/users/"+seller,{app_version:"v2"})).results);
+  }
+  async itemPromotions(mlb:string) {
+    if(!/^MLB\d{1,15}$/.test(mlb))throw new SyncError("Identificador de anúncio inválido.");
+    return array(await this.request("/seller-promotions/items/"+mlb,{app_version:"v2"}));
   }
   async performanceOrders(from:string,to:string) {
     closedDate(from); closedDate(to);

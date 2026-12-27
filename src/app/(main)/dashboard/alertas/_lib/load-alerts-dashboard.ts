@@ -1,3 +1,4 @@
+import type { PromotionState } from "@/lib/mercadolivre/promotions";
 import { loadFullInboundsDashboard } from "@/app/(main)/dashboard/envios-full/_lib/load-full-inbounds-dashboard";
 import { loadProductsDashboard } from "@/app/(main)/dashboard/produtos/_lib/load-products-dashboard";
 import type { FullApiOverview } from "@/lib/mercadolivre/full-overview";
@@ -74,8 +75,18 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
     alerts.push({id:`ads-low-ctr-${row.mlb}`,severity:"warning",category:"Publicidade",title:"Muitas impressões e CTR baixo",description:`${row.mlb} · ${row.title??"Sem título"} · ${period}`,value:`${row.impressions.toLocaleString("pt-BR")} imp. · CTR ${(row.clicks/row.impressions*100).toFixed(2).replace(".",",")}%`,href:"/dashboard/publicidade"});
   }
   const latestListingsImportAt = latestListingsImportResult.data?.created_at;
-  // A API de catálogo não confirma promoções: não compare o preço atualizado com promoção antiga.
-  const promotionsCurrent=Boolean(latestListingsImportAt&&(!ctx.catalogApiAt||Date.parse(latestListingsImportAt)>=Date.parse(ctx.catalogApiAt)));
+  const {data:promotionSnapshot,error:promotionError}=await supabase.from("mercado_livre_promotion_syncs").select("catalog_at,completed_at,rows,targets").eq("account_id",accountId).maybeSingle();
+  const promo=promotionSnapshot as Pick<PromotionState,"catalog_at"|"completed_at"|"rows"|"targets">|null;
+  const apiCurrent=Boolean(!promotionError&&promo?.completed_at&&ctx.catalogApiAt&&Date.parse(promo.catalog_at)===Date.parse(ctx.catalogApiAt)&&promo.rows.length===promo.targets.length);
+  const promotionsCurrent=!apiCurrent&&Boolean(latestListingsImportAt&&(!ctx.catalogApiAt||Date.parse(latestListingsImportAt)>=Date.parse(ctx.catalogApiAt)));
+  const latestPromotionAt=apiCurrent?promo?.completed_at:latestListingsImportAt;
+  if(apiCurrent&&promo){
+    const unknown=promo.rows.filter(r=>!Array.isArray(r.offers)||r.offers.some(p=>!["started","pending","candidate","finished"].includes(p.status)));
+    for(const r of promo.rows.filter(r=>Array.isArray(r.offers)&&r.offers.every(p=>["candidate","pending","finished"].includes(p.status)))){
+      alerts.push({id:`listing-no-promotion-${r.mlb}`,severity:"info",category:"Publicidade",title:"Anúncio ativo sem promoção (API)",description:`${r.mlb} · ${r.title}`,href:"/dashboard/produtos?tab=promocoes"});
+    }
+    if(unknown.length)alerts.push({id:"listing-promotion-coverage",severity:"info",category:"Publicidade",title:"Promoções parcialmente confirmadas",description:`${unknown.length} anúncio(s) sem situação confirmada na API. Não foram classificados como sem promoção.`,href:"/dashboard/produtos?tab=promocoes"});
+  }else{
   const activeWithoutPromotion = (promotionsCurrent?listingsResult.data??[]:[]).filter((listing) => {
     if (!latestListingsImportAt || new Date(listing.updated_at).getTime() < new Date(latestListingsImportAt).getTime()) return false;
     const status = String(listing.status ?? "").trim().toLocaleLowerCase("pt-BR");
@@ -86,7 +97,8 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
   for (const listing of activeWithoutPromotion) {
     alerts.push({ id: `listing-no-promotion-${listing.mlb}`, severity: "info", category: "Publicidade", title: "Anúncio ativo sem promoção (planilha)", description: `${listing.mlb} · ${listing.title}`, value: `R$ ${Number(listing.current_price).toFixed(2).replace(".", ",")}`, href: "/dashboard/produtos" });
   }
-  if(!promotionsCurrent)alerts.push({id:"listing-promotion-coverage",severity:"info",category:"Publicidade",title:"Dados de promoção não confirmados",description:"A sincronização de produtos confirma preço e status, mas não confirma promoções. Não foram gerados alertas de ausência de promoção usando dados antigos.",href:"/dashboard/produtos"});
+  if(!promotionsCurrent)alerts.push({id:"listing-promotion-coverage",severity:"info",category:"Publicidade",title:"Dados de promoção não confirmados",description:"Sincronize as promoções dos anúncios ativos na aba Produtos. Dados antigos ou incompletos não geram alertas de ausência de promoção.",href:"/dashboard/produtos?tab=promocoes"});
+  }
   for(const row of ctx.noSales)alerts.push({id:`visits-no-sales-${row.mlb}`,severity:"warning",category:"Publicidade",title:"Visitas sem vendas",description:`${row.mlb} · ${row.title} · ${period}`,value:`${row.visits.toLocaleString("pt-BR")} visitas · 0 vendas`,href:"/dashboard/performance"});
   for(const row of ctx.noAds)alerts.push({id:`ads-visits-no-ads-${row.mlb}`,severity:"info",category:"Publicidade",title:"Visitas sem atividade de Ads registrada",description:`${row.mlb} · ${row.title} · ${period}`,value:`${row.visits.toLocaleString("pt-BR")} visitas`,href:"/dashboard/performance"});
   if (alerts.length > 0) {
@@ -100,8 +112,8 @@ export async function loadAlertsDashboard(): Promise<AlertsDashboardData> {
   // Se a planilha nova continuar indicando ausência de promoção, o aviso volta automaticamente.
   const resolvedKeys = new Set(resolvedItems
     .filter((row) => {
-      if (!row.alertKey.startsWith("listing-no-promotion-") || !latestListingsImportAt) return true;
-      return new Date(row.resolvedAt).getTime() >= new Date(latestListingsImportAt).getTime();
+      if (!row.alertKey.startsWith("listing-no-promotion-") || !latestPromotionAt) return true;
+      return new Date(row.resolvedAt).getTime() >= new Date(latestPromotionAt).getTime();
     })
     .map((row) => row.alertKey));
   const visibleAlerts = alerts.filter((alert) => !resolvedKeys.has(alert.id));
