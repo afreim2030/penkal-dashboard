@@ -34,3 +34,14 @@ assert.equal(freightFor({...partial,order_items:[{...partial.order_items[0],quan
 assert.equal(freightFor(partial,{cost:1713,orders:{...partialShipment.orders,"101":{cost:0,quantity:1,items:{MLB999:1}}}}),null);
 assert.equal(freightFor(partial,{...partialShipment,cost:1800}),null);
 console.log("OK: tarifas, frete compartilhado entre pedidos, cupons, estornos, ausências e rateio exato.");
+
+// Total refunds are cancellations only when explicitly proven; partial refund behavior is unchanged.
+const fullSaved={...a,quantity:1,order_items:[{quantity:1,unit_price:20.99,sale_fee:2.28,item:{id:"MLB123"}}]};
+const fullFresh={...fullSaved,status:"cancelled",shipping:{id:500},payments:[{id:10,status:"refunded",transaction_amount:20.99,transaction_amount_refunded:20.99}]};
+const full=orderFinance(fullSaved,fullFresh);
+assert.equal(full.fullRefunded,true);assert.equal(full.issue,false);
+assert.deepEqual(resultsFor(fullSaved,full,null,null),[{orderId:"100",index:0,fees:null,freight:null,coupons:null,ready:true,fullRefunded:true}]);
+for(const p of [{status:"charged_back",transaction_amount_refunded:20.99},{status:"refunded",transaction_amount_refunded:1},{status:"refunded",transaction_amount_refunded:null}])assert.notEqual(orderFinance(fullSaved,{...fullFresh,payments:[{...fullFresh.payments[0],...p}]}).fullRefunded,true);
+assert.notEqual(orderFinance(fullSaved,{...fullFresh,status:"paid"}).fullRefunded,true);
+assert.notEqual(orderFinance(fullSaved,{...fullFresh,order_items:[{...fullFresh.order_items[0],quantity:2}]}).fullRefunded,true);
+console.log("OK: reembolso total confirmado, parcial preservado e cobrança contestada bloqueada.");

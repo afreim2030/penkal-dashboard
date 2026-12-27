@@ -106,6 +106,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
         </Card>
       </div>
 
+      <Card><CardHeader className="pb-2"><CardDescription>Vendas canceladas · 7 dias</CardDescription><CardTitle className="text-xl tabular-nums">{last7?.cancelledRevenue===undefined?"—":currency.format(last7.cancelledRevenue)}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{last7?.cancelledOrders===undefined?"—":integer.format(last7.cancelledOrders)+" pedidos"} · <Link className="underline" href="/dashboard/vendas">Ver detalhes por dia</Link></CardContent></Card>
       <MonthlyComparisonChart data={data.monthComparison} />
 
       <div className="grid gap-4 xl:grid-cols-[0.8fr_1.2fr]">

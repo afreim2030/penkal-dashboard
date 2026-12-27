@@ -93,6 +93,7 @@ export async function POST(req:NextRequest){
      }catch(e){if(e instanceof SyncError&&!terminal(e))throw e;work.orders[id]=unknownOrder;}
     }
     const order=work.orders[id];
+    if(order.fullRefunded===true&&!order.issue){work.results[id]=resultsFor(o,order,null,null);continue;}
     if(order.shipment&&!Object.hasOwn(work.shipments,order.shipment)){
      try{
       const costs=await reader.diagnosticShipmentCosts(order.shipment);

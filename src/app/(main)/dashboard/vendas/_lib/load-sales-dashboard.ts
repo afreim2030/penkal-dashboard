@@ -7,6 +7,7 @@ export interface SalesDayMetrics {
   revenue: number;
   ticket: number;
   cancelledOrders: number;
+  cancelledRevenue?: number;
 }
 
 export interface SalesPeriodMetrics {
@@ -16,6 +17,8 @@ export interface SalesPeriodMetrics {
   orders: number;
   revenue: number;
   days: number;
+  cancelledOrders?: number;
+  cancelledRevenue?: number;
 }
 
 export interface SalesDailyRow extends SalesDayMetrics {

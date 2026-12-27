@@ -213,6 +213,14 @@ export function SalesDashboard({ data }: { data: SalesDashboardData }) {
         />
       </div>
 
+      <Card>
+        <CardHeader><CardTitle>Vendas canceladas</CardTitle><CardDescription>Pedidos cancelados e reembolsos totais, excluídos das vendas válidas. Valores originais das vendas, não despesas de devolução.</CardDescription></CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2">
+          <div><p className="text-muted-foreground text-xs">Último dia completo · {formatDate(latest.date)}</p><strong className="text-xl tabular-nums">{integer.format(latest.cancelledOrders??0)} pedidos · {latest.cancelledRevenue===undefined?"—":currency.format(latest.cancelledRevenue)}</strong></div>
+          <div><p className="text-muted-foreground text-xs">Mês até o último dia completo</p><strong className="text-xl tabular-nums">{data.periods.monthToDate?.cancelledOrders===undefined?"—":integer.format(data.periods.monthToDate.cancelledOrders)+" pedidos"} · {data.periods.monthToDate?.cancelledRevenue===undefined?"—":currency.format(data.periods.monthToDate.cancelledRevenue)}</strong></div>
+        </CardContent>
+        <CardContent className="max-h-64 overflow-auto"><Table><TableHeader><TableRow><TableHead>Dia</TableHead><TableHead className="text-right">Pedidos</TableHead><TableHead className="text-right">Valor cancelado</TableHead></TableRow></TableHeader><TableBody>{data.daily.filter(r=>r.cancelledOrders>0).slice().reverse().map(r=><TableRow key={r.date}><TableCell>{formatDate(r.date)}</TableCell><TableCell className="text-right">{integer.format(r.cancelledOrders)}</TableCell><TableCell className="text-right">{r.cancelledRevenue===undefined?"—":currency.format(r.cancelledRevenue)}</TableCell></TableRow>)}</TableBody></Table></CardContent>
+      </Card>
       <div className="grid gap-4 lg:grid-cols-2">
         <PeriodCard title="Últimos 7 dias completos" period={data.periods.last7} previous={data.periods.previous7} />
         <PeriodCard
