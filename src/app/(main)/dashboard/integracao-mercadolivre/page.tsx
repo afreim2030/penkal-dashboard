@@ -37,12 +37,20 @@ function yesterday(){
 }
 function defaultSalesPeriod():SalesPeriod{const day=yesterday();return {mode:"yesterday",from:day,to:day};}
 function validSalesPeriod(p:SalesPeriod){return p.mode==="yesterday"||!!p.from&&!!p.to&&p.from<=p.to&&p.to<=yesterday()&&Date.parse(p.to)-Date.parse(p.from)<=365*86400000;}
+function adsEarliest(){return new Date(Date.parse(yesterday()+"T00:00:00Z")-89*86400000).toISOString().slice(0,10);}
+function validAdsPeriod(p:SalesPeriod){return p.mode==="yesterday"||!!p.from&&!!p.to&&p.from<=p.to&&p.from>=adsEarliest()&&p.to<=yesterday();}
 const ENDPOINT="/api/mercadolivre/sincronizar";
 const formatDate=(value:string|null|undefined)=>value?new Date(value).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"Nunca";
 const btn="inline-flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 export default function IntegrationPage(){
   const [salesPeriods,setSalesPeriods]=useState<Record<Slot,SalesPeriod>>(()=>({penkal:defaultSalesPeriod(),saopaulo:defaultSalesPeriod()}));
+  const [adsPeriods,setAdsPeriods]=useState<Record<Slot,SalesPeriod>>(()=>({penkal:defaultSalesPeriod(),saopaulo:defaultSalesPeriod()}));
+  function changeAdsPeriod(slot:Slot,patch:Partial<SalesPeriod>){
+    setAdsPeriods(prev=>({...prev,[slot]:{...prev[slot],...patch}}));
+    setResults(prev=>({...prev,[slot]:(prev[slot]??[]).filter(r=>r.category!=="publicidade")}));
+    setProgress(prev=>({...prev,[slot]:{...prev[slot],publicidade:undefined}}));
+  }
   function changeSalesPeriod(slot:Slot,patch:Partial<SalesPeriod>){
     setSalesPeriods(prev=>({...prev,[slot]:{...prev[slot],...patch}}));
     setResults(prev=>({...prev,[slot]:(prev[slot]??[]).filter(r=>r.category!=="vendas")}));
@@ -73,16 +81,17 @@ export default function IntegrationPage(){
   },[]);
   // Status is read from the local database only. This never calls Mercado Livre.
   useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
-  async function syncAds(slot:Slot):Promise<Result>{
+  async function syncAds(slot:Slot,period:SalesPeriod):Promise<Result>{
+    const {from,to}=period.mode==="yesterday"?defaultSalesPeriod():period;
     const call=async(body:Record<string,unknown>)=>{
-      const r=await fetch("/api/mercadolivre/ads-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,...body})});
+      const r=await fetch("/api/mercadolivre/ads-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({slot,from,to,...body})});
       const d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error??"Falha na publicidade.");return d;
     };
     let days=0,rows=0,requests=0,unlinked=0,empties=0;
     report(slot,"publicidade",{label:"Consultando datas pendentes"});
     try{
       const plan=await call({action:"plan"});
-      if(!plan.days.length)return {category:"publicidade",ok:true,message:"Dias encerrados já cobertos pela API ou planilhas · 0 consultas."};
+      if(!plan.days.length)return {category:"publicidade",ok:true,message:"Período selecionado já coberto pela API ou planilhas · 0 consultas."};
       for(const [index,day] of (plan.days as string[]).entries()){
         if(!mounted.current)break;
         const label=day.split("-").reverse().join("/")+" · Dia "+(index+1)+"/"+plan.days.length+" · ";
@@ -103,7 +112,7 @@ export default function IntegrationPage(){
         else if(data.status!=="preserved")throw new Error("Resultado da publicidade não confirmado.");
       }
       const remaining=await call({action:"plan"});
-      return {category:"publicidade",ok:empties===0,warning:empties>0||unlinked>0||remaining.pending>0,pending:empties>0||remaining.pending>0,message:days+" dia(s) publicado(s) · "+rows+" registros · "+requests+" consultas"+(unlinked?" · "+unlinked+" registro(s) sem vínculo ao SKU; mantidos no total de publicidade.":"")+(empties?" · "+empties+" data(s) vazia(s) aguardando confirmação.":"")+(remaining.pending?" · "+remaining.pending+" data(s) pendente(s).":" · Atualizado até ontem.")};
+      return {category:"publicidade",ok:empties===0,warning:empties>0||unlinked>0||remaining.pending>0,pending:empties>0||remaining.pending>0,message:days+" dia(s) publicado(s) · "+rows+" registros · "+requests+" consultas"+(unlinked?" · "+unlinked+" registro(s) sem vínculo ao SKU; mantidos no total de publicidade.":"")+(empties?" · "+empties+" data(s) vazia(s) aguardando confirmação.":"")+(remaining.pending?" · "+remaining.pending+" data(s) pendente(s) neste período. Clique novamente para continuar.":" · Período selecionado concluído.")};
     }catch(e){return {category:"publicidade",ok:false,message:(e instanceof Error?e.message:"Falha na coleta de publicidade.")+(days?" · "+days+" dia(s) publicados e preservados.":"")};}
 
   }
@@ -148,8 +157,8 @@ export default function IntegrationPage(){
     }
   }
   async function sync(slot:Slot,categories:Category[]){
-    if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot])))return;
-    const salesPeriod=salesPeriods[slot];
+    if(inFlight.current||performanceBusy||(categories.includes("vendas")&&!validSalesPeriod(salesPeriods[slot]))||(categories.includes("publicidade")&&!validAdsPeriod(adsPeriods[slot])))return;
+    const salesPeriod=salesPeriods[slot],adsPeriod=adsPeriods[slot];
     inFlight.current=true;
     const output:Result[]=(results[slot]??[]).filter(r=>!categories.includes(r.category));
     setResults(p=>({...p,[slot]:[...output]}));
@@ -161,7 +170,7 @@ export default function IntegrationPage(){
         setRunning({slot,category,step:i+1,total:categories.length});
         report(slot,category,{label:"Preparando sincronização"});
         try{
-          if(category==="publicidade"){const result=await syncAds(slot);output.push(result);setResults(p=>({...p,[slot]:[...output]}));if(!result.ok&&!result.warning)break;continue;}
+          if(category==="publicidade"){const result=await syncAds(slot,adsPeriod);output.push(result);setResults(p=>({...p,[slot]:[...output]}));if(!result.ok&&!result.warning)break;continue;}
           const response=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/x-ndjson"},body:JSON.stringify({slot,category,...(category==="vendas"&&salesPeriod.mode==="custom"?{from:salesPeriod.from,to:salesPeriod.to}:{})})});
           const r=await readSyncResponse(response,p=>report(slot,category,p));
           const data=r.data;
@@ -234,7 +243,7 @@ export default function IntegrationPage(){
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
         <div><p className="font-medium text-sm">Sincronização e preservação do histórico</p>
-          <p className="text-muted-foreground text-sm">Vendas: escolha o período; o mesmo botão também busca tarifas, fretes e descontos para Lucro por SKU. Publicidade por MLB alimenta os relatórios diretamente, em lotes, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
+          <p className="text-muted-foreground text-sm">Vendas: escolha o período; o mesmo botão também busca tarifas, fretes e descontos para Lucro por SKU. Publicidade: escolha o período; as métricas por MLB alimentam os relatórios diretamente, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
@@ -243,6 +252,8 @@ export default function IntegrationPage(){
         const slotName=slot==="penkal"?"Penkal":"São Paulo";
         const salesPeriod=salesPeriods[slot];
         const salesValid=validSalesPeriod(salesPeriod);
+        const adsPeriod=adsPeriods[slot],adsValid=validAdsPeriod(adsPeriod);
+        const adsRange=adsPeriod.mode==="yesterday"?defaultSalesPeriod():adsPeriod;
         const blocked=!account?.connected||account.busy||!!running||!!resolving||loading||performanceBusy;
         return (
           <section key={slot} className="overflow-hidden rounded-xl border bg-card">
@@ -256,7 +267,7 @@ export default function IntegrationPage(){
               </div>
               <div className="flex flex-wrap gap-2">
                 {!loading&&account&&!account.busy&&!running&&!resolving&&!performanceBusy&&<a className={btn} href={"/api/mercadolivre/autorizar?conta="+slot}><Link2 className="size-4"/>{account.connected?"Reautorizar":"Autorizar conta"}</a>}
-                <button type="button" disabled={blocked||!salesValid} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-primary-foreground text-sm font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50" onClick={()=>void sync(slot,CATEGORIES.map(c=>c.key))}>
+                <button type="button" disabled={blocked||!salesValid||!adsValid} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-primary-foreground text-sm font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50" onClick={()=>void sync(slot,CATEGORIES.map(c=>c.key))}>
                   <CloudDownload className="size-4"/> Sincronizar tudo
                 </button>
               </div>
@@ -266,13 +277,14 @@ export default function IntegrationPage(){
             <div className="divide-y">
               {CATEGORIES.map(category=>{
                 const history=category.key==="publicidade"?undefined:account?.history.find(h=>h.category===category.key);
-                const adsRun=account?.ads_mlb?.find(r=>r.status==="complete");
-                const adsLatest=account?.ads_mlb?.[0];
+                const selectedAdsRuns=account?.ads_mlb?.filter(r=>r.day>=adsRange.from&&r.day<=adsRange.to)??[];
+                const adsRun=selectedAdsRuns.find(r=>r.status==="complete");
+                const adsLatest=selectedAdsRuns.find(r=>r.status==="error"||r.status==="empty"||r.status==="pending")??selectedAdsRuns[0];
                 const current=results[slot]?.find(r=>r.category===category.key);
                 const empties=category.key==="publicidade"?[]:(account?.empty_pending??[]).filter(e=>e.category===category.key);
                 const active=running?.slot===slot&&running.category===category.key;
                 const live=progress[slot]?.[category.key];
-                const saved=category.key==="publicidade"?adsLatest?.status==="complete":history?.status==="success";
+                const saved=category.key==="publicidade"?adsValid&&selectedAdsRuns.filter(r=>r.status==="complete").length===(Math.round((Date.parse(adsRange.to)-Date.parse(adsRange.from))/86400000)+1):history?.status==="success";
                 const status=active?"running":current?(current.pending?"warning":current.ok?"success":current.warning?"warning":"error"):saved?"success":null;
                 const bar:SyncProgress=active?(live??{label:"Preparando sincronização"}):current?{
                   ...(status!=="success"&&live?.total&&typeof live.done==="number"&&live.done<live.total?{done:live.done,total:live.total}:{}),
@@ -288,9 +300,17 @@ export default function IntegrationPage(){
                       </div>:<p className="text-xs text-muted-foreground">{yesterday().split("-").reverse().join("/")}</p>}
                       {!salesValid&&<p role="alert" className="text-xs text-destructive">Escolha até 366 dias encerrados, sem incluir hoje.</p>}
                     </div>}
+                    {category.key==="publicidade"&&<div className="mt-3 space-y-2">
+                      <label className="grid gap-1 text-xs">Período<select className="w-full max-w-60 rounded-md border bg-background p-2 text-sm" value={adsPeriod.mode} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeAdsPeriod(slot,e.target.value==="yesterday"?defaultSalesPeriod():{mode:"custom"})}><option value="yesterday">Ontem</option><option value="custom">Período personalizado</option></select></label>
+                      {adsPeriod.mode==="custom"?<div className="flex flex-wrap gap-2">
+                        <label className="grid gap-1 text-xs">De<input type="date" className="rounded-md border bg-background p-2 text-sm" value={adsPeriod.from} min={adsEarliest()} max={adsPeriod.to||yesterday()} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeAdsPeriod(slot,{from:e.target.value})}/></label>
+                        <label className="grid gap-1 text-xs">Até<input type="date" className="rounded-md border bg-background p-2 text-sm" value={adsPeriod.to} min={adsPeriod.from||adsEarliest()} max={yesterday()} disabled={!!running||!!resolving||performanceBusy} onChange={e=>changeAdsPeriod(slot,{to:e.target.value})}/></label>
+                      </div>:<p className="text-xs text-muted-foreground">{yesterday().split("-").reverse().join("/")}</p>}
+                      {!adsValid&&<p role="alert" className="text-xs text-destructive">Escolha datas encerradas nos últimos 90 dias, sem incluir hoje.</p>}
+                    </div>}
                   </div>
                   <div className="space-y-1 text-xs">
-                    <p className="text-muted-foreground">Último resultado válido: <span className="font-medium text-foreground">{formatDate(category.key==="publicidade"?adsRun?.updated_at:history?.last_success_at)}</span></p>
+                    <p className="text-muted-foreground">{category.key==="publicidade"?"Último resultado válido no período:":"Último resultado válido:"} <span className="font-medium text-foreground">{formatDate(category.key==="publicidade"?adsRun?.updated_at:history?.last_success_at)}</span></p>
                     {history?.last_success_at&&<p className="text-muted-foreground">{history.record_count.toLocaleString("pt-BR")} registros {history.period_from&&history.period_to?"· "+history.period_from+" a "+history.period_to:""}</p>}
                     {category.key==="full"&&history?.full_summary&&<div className="space-y-1 text-muted-foreground">
                       <p>Planejamento: {history.full_summary.planning_total===null?"indisponível":history.full_summary.planning_total.toLocaleString("pt-BR")+" un."} · {history.full_summary.planning_count}/{history.full_summary.linked} inventários</p>
@@ -300,7 +320,7 @@ export default function IntegrationPage(){
                     </div>}
                     {category.key==="vendas"&&<p className="text-muted-foreground">{history?.completed_days??0} dias salvos no histórico · Hoje excluído</p>}
                     {category.key==="publicidade"&&<p className="text-muted-foreground">
-                      {adsRun?adsRun.day.split("-").reverse().join("/")+" · "+adsRun.published_count+" registros · "+adsRun.requests+" consultas":"Histórico de planilhas e campanhas preservado"} · Hoje excluído
+                      {adsRun?adsRun.day.split("-").reverse().join("/")+" · "+adsRun.published_count+" registros · "+adsRun.requests+" consultas":"Nenhuma coleta por MLB no período; dados existentes preservados"} · Hoje excluído
                     </p>}
                     {category.key==="publicidade"&&adsLatest?.status==="error"&&!current&&<p className="text-destructive">{adsLatest.error_message}</p>}
                     {category.key==="publicidade"&&adsLatest?.status==="empty"&&!current&&<p className="text-amber-700">Data sem atividade aguardando confirmação. Clique em Sincronizar.</p>}
@@ -322,7 +342,7 @@ export default function IntegrationPage(){
                       </div>)}
                     </div>}
                   </div>
-                  <button type="button" className={btn} disabled={blocked||(category.key==="vendas"&&!salesValid)} onClick={()=>void sync(slot,[category.key])}>{running?.slot===slot&&running.category===category.key?<Loader2 className="size-4 animate-spin"/>:<RefreshCw className="size-4"/>} Sincronizar</button>
+                  <button type="button" className={btn} disabled={blocked||(category.key==="vendas"&&!salesValid)||(category.key==="publicidade"&&!adsValid)} onClick={()=>void sync(slot,[category.key])}>{running?.slot===slot&&running.category===category.key?<Loader2 className="size-4 animate-spin"/>:<RefreshCw className="size-4"/>} Sincronizar</button>
                   {status&&<SyncProgressBar progress={bar} status={status}/>}
                 </div>;
               })}

@@ -23,10 +23,19 @@ export async function POST(req:NextRequest){
   accountId=matches[0].id;
   const {data:active,error:activeError}=await client.rpc("current_marketplace_account_id");
   if(activeError||active!==accountId)return json({error:"Selecione esta conta no seletor principal do Dashboard para sincronizar publicidade por MLB."},409);
-  const plan=async()=>{const {data,error}=await client.rpc("plan_meli_ads_mlb",{p_account:accountId});if(error||!data||!Array.isArray(data.days)||typeof data.pending!=="number")throw new SyncError("Não foi possível conferir as datas já cobertas.");return data as {days:string[];pending:number};};
+  const closed=lastClosedDay(),earliest=new Date(Date.parse(closed+"T00:00:00Z")-89*86400000).toISOString().slice(0,10);
+  const validDay=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v&&v>=earliest&&v<=closed;
+  const selected=b.from!==undefined||b.to!==undefined;
+  if(selected&&(!validDay(b.from)||!validDay(b.to)||b.from>b.to))return json({error:"Selecione datas encerradas nos últimos 90 dias."},400);
+  const plan=async(from?:string,to?:string)=>{
+   const {data,error}=selected
+    ?await client.rpc("plan_meli_ads_mlb_range",{p_account:accountId,p_from:from??b.from,p_to:to??b.to})
+    :await client.rpc("plan_meli_ads_mlb",{p_account:accountId});
+   if(error||!data||!Array.isArray(data.days)||typeof data.pending!=="number")throw new SyncError("Não foi possível conferir as datas já cobertas.");
+   return data as {days:string[];pending:number};
+  };
   if(action==="plan")return json({ok:true,...await plan()});
-  const stamp=typeof b.day==="string"?Date.parse(b.day+"T00:00:00Z"):NaN;
-  if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==b.day||b.day>lastClosedDay()||stamp<Date.parse(lastClosedDay()+"T00:00:00Z")-89*86400000)throw new SyncError("Selecione um dia encerrado nos últimos 90 dias.");
+  if(!validDay(b.day)||(selected&&(b.day<b.from||b.day>b.to)))return json({error:"Selecione um dia encerrado dentro do período informado."},400);
   day=b.day as string;
   const {data:conn,error:ce}=await db.from("mercado_livre_connections").select("account_id,seller_id,token_ciphertext,expires_at").eq("account_id",accountId).maybeSingle();
   if(ce||!conn)return json({error:"Autorize a conta."},409);
@@ -34,7 +43,7 @@ export async function POST(req:NextRequest){
   if(le||!claimed)return json({error:"Outra sincronização está em andamento."},409);lock=lease;
   const {data:prior,error:pe}=await db.from(TABLE).select("*").eq("account_id",accountId).eq("day",day).maybeSingle();if(pe)throw new SyncError("Não foi possível consultar a coleta anterior.");
   // The database calendar is authoritative. If a manual upload arrived during a run, never overwrite it.
-  const pending=await plan();
+  const pending=await plan(day,day);
   if(!pending.days.includes(day)){
    if(prior&&prior.status!=="complete"){await db.from(TABLE).update({status:"preserved",updated_at:new Date().toISOString()}).eq("id",prior.id);}
    return json({ok:true,day,status:"preserved",count:0,requests:0,unlinked:0});
