@@ -30,13 +30,16 @@ export async function GET(req:NextRequest){
   if(histError)throw new Error();
   const {data:run,error}=await db.from(TABLE).select(META).eq("account_id",a.id).eq("period_start",from).eq("period_end",to).maybeSingle();
   if(error)throw new Error();
+  const {data:dailyRuns,error:dailyError}=await db.from(TABLE).select(META).eq("account_id",a.id).gte("period_start",from).lte("period_end",to).order("period_start");
+  if(dailyError)throw new Error();
+  const daily=(dailyRuns??[]).filter(x=>x.period_start===x.period_end);
   let rows:unknown[]=[],count=0;
   if(run?.status==="complete"){
    const page=Math.max(0,Math.min(60,Number.parseInt(p.get("page")??"0",10)||0));
    const {data,error,count:n}=await db.from(ITEMS).select("mlb,sku,title,listing_status,visits,sales_count,units_sold,gross_sales,conversion,quality,quality_status,collected_at",{count:"exact"}).eq("run_id",run.id).order("mlb").range(page*50,page*50+49);
    if(error)throw new Error();rows=data??[];count=n??0;
   }
-  return json({run,history,rows,count});
+  return json({run,history,rows,count,daily});
  }catch(e){return json({error:e instanceof SyncError?e.message:"Não foi possível consultar a performance armazenada."},400);}
 }
 export async function POST(req:NextRequest){
