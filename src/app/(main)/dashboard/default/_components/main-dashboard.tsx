@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { ArrowRight, ListTodo, ShoppingCart, Warehouse } from "lucide-react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -37,7 +38,7 @@ function QuickLink({ href, title, description }: { href: string; title: string; 
 export function MainDashboard({ data }: { data: MainDashboardData }) {
   const last7 = data.sales.periods.last7;
   const topSkus = data.sales.topSkus.slice(0, 8);
-  const recentInbounds = data.inbounds.inbounds.slice(0, 5);
+  const recentInbounds = data.inbounds?.inbounds.slice(0, 5) ?? [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -51,6 +52,13 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
           <Badge variant="outline" className="w-fit">Vendas até {formatDate(data.sales.coverage.maxCompleteDate)}</Badge>
         </div>
       </div>
+
+      {data.unavailable.length > 0 && (
+        <Alert>
+          <AlertTitle>Alguns indicadores estão temporariamente indisponíveis</AlertTitle>
+          <AlertDescription>{data.unavailable.join(", ")}. Os valores indisponíveis não são considerados zero. Atualize a página para tentar novamente.</AlertDescription>
+        </Alert>
+      )}
 
       <Card className="bg-primary text-primary-foreground shadow-sm">
         <CardHeader className="pb-2">
@@ -91,7 +99,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">
-            {data.fullApi ? `${data.fullApi.summary.physical_count}/${data.fullApi.summary.inventories} inventários com resposta física · planejamento: ${data.fullApi.summary.planning===null?"—":integer.format(data.fullApi.summary.planning)} un.` : `${integer.format(data.products.summary.withFullStock)} SKUs com saldo`}
+            {data.fullApi ? `${data.fullApi.summary.physical_count}/${data.fullApi.summary.inventories} inventários com resposta física · planejamento: ${data.fullApi.summary.planning===null?"—":integer.format(data.fullApi.summary.planning)} un.` : data.products ? `${integer.format(data.products.summary.withFullStock)} SKUs com saldo` : "Consulta indisponível"}
           </CardContent>
         </Card>
         <Card>
@@ -99,7 +107,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
             <CardDescription>Pendências para revisar</CardDescription>
             <CardTitle className="flex items-center gap-2 text-2xl tabular-nums">
               <ListTodo className="size-5" />
-              {integer.format(data.alerts.summary.total)}
+              {data.alerts ? integer.format(data.alerts.summary.total) : "—"}
             </CardTitle>
           </CardHeader>
           <CardContent className="text-muted-foreground text-xs">Abra os alertas para decidir a próxima ação</CardContent>
@@ -189,6 +197,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {!data.products && <TableRow><TableCell colSpan={4}>Consulta temporariamente indisponível.</TableCell></TableRow>}
                 {data.affectedProducts.map((row) => (
                   <TableRow key={row.sku}>
                     <TableCell className="font-medium">{row.sku}</TableCell>
@@ -222,6 +231,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {!data.inbounds && <TableRow><TableCell colSpan={4}>Consulta temporariamente indisponível.</TableCell></TableRow>}
                 {recentInbounds.map((row) => (
                   <TableRow key={row.inboundId}>
                     <TableCell className="font-medium tabular-nums">{row.inboundId}</TableCell>
