@@ -7,9 +7,11 @@ import { createClient } from "@/lib/supabase/server";
 export const runtime = "nodejs";
 
 function compactContext(dashboard: NonNullable<Awaited<ReturnType<typeof loadMainDashboard>>>, alerts: Awaited<ReturnType<typeof loadAlertsDashboard>>, ads: Awaited<ReturnType<typeof loadAdsDashboard>>) {
-  const topAffected = [...dashboard.products.products].filter((product) => product.stockTimeAffected > 0).sort((left, right) => right.stockTimeAffected - left.stockTimeAffected).slice(0, 12).map((product) => ({ sku: product.sku, name: product.name, fullStock: product.fullStock, stockTimeAffected: product.stockTimeAffected, unitsPeriod: product.unitsPeriod, daysSinceSale: product.daysSinceSale }));
-  const topSelling = [...dashboard.products.products].sort((left, right) => right.unitsPeriod - left.unitsPeriod).slice(0, 12).map((product) => ({ sku: product.sku, name: product.name, unitsPeriod: product.unitsPeriod, revenuePeriod: product.revenuePeriod, fullStock: product.fullStock, visits7: product.visits7, conversion7: product.conversion7 }));
-  return { sales: { latestDay: dashboard.sales.latestDay }, products: { summary: dashboard.products.summary, topSelling, topAffected }, ads: ads ? { period: ads.period, summary: ads.summary } : null, alerts: { items: alerts.alerts.slice(0, 15) } };
+  const products = dashboard.products;
+  if (!products) throw new Error("Dados do catálogo temporariamente indisponíveis.");
+  const topAffected = [...products.products].filter((product) => product.stockTimeAffected > 0).sort((left, right) => right.stockTimeAffected - left.stockTimeAffected).slice(0, 12).map((product) => ({ sku: product.sku, name: product.name, fullStock: product.fullStock, stockTimeAffected: product.stockTimeAffected, unitsPeriod: product.unitsPeriod, daysSinceSale: product.daysSinceSale }));
+  const topSelling = [...products.products].sort((left, right) => right.unitsPeriod - left.unitsPeriod).slice(0, 12).map((product) => ({ sku: product.sku, name: product.name, unitsPeriod: product.unitsPeriod, revenuePeriod: product.revenuePeriod, fullStock: product.fullStock, visits7: product.visits7, conversion7: product.conversion7 }));
+  return { sales: { latestDay: dashboard.sales.latestDay }, products: { summary: products.summary, topSelling, topAffected }, ads: ads ? { period: ads.period, summary: ads.summary } : null, alerts: { items: alerts.alerts.slice(0, 15) } };
 }
 
 type AnalysisContext = ReturnType<typeof compactContext>;
@@ -48,5 +50,6 @@ export async function POST(request: Request) {
   try { const body = await request.json() as { question?: unknown }; if (typeof body.question === "string" && body.question.trim()) question = body.question.trim().slice(0, 2000); } catch { /* Corpo vazio usa a pergunta padrão. */ }
   const [dashboard, alerts, ads] = await Promise.all([loadMainDashboard(), loadAlertsDashboard(), loadAdsDashboard()]);
   if (!dashboard) return NextResponse.json({ error: "Ainda não há dados suficientes para montar a análise." }, { status: 422 });
+  if (!dashboard.products) return NextResponse.json({ error: "Dados do catálogo temporariamente indisponíveis. Tente novamente." }, { status: 503 });
   return NextResponse.json({ answer: automaticAnalysis(question, compactContext(dashboard, alerts, ads)), mode: "automatic" });
 }
