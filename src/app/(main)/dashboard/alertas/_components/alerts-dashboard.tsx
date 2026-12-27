@@ -49,7 +49,7 @@ function belongsToTab(alert: OperationalAlert, tab: AlertTab) {
   if (tab === "all") return true;
   if (tab === "full") return alert.category === "Estoque FULL";
   if (tab === "ads") return alert.category === "Publicidade"
-    && !alert.id.startsWith("listing-no-promotion-")
+    && !alert.id.startsWith("listing-no-promotion-") && alert.id!=="listing-promotion-coverage"
     && !alert.id.startsWith("ads-no-impressions-")
     && !alert.id.startsWith("ads-low-ctr-")
     && !alert.id.startsWith("visits-no-sales-")
@@ -58,7 +58,7 @@ function belongsToTab(alert: OperationalAlert, tab: AlertTab) {
   if (tab === "adsLowCtr") return alert.id.startsWith("ads-low-ctr-");
   if (tab === "adsVisitsNoSales") return alert.id.startsWith("visits-no-sales-");
   if (tab === "adsVisitsNoAds") return alert.id.startsWith("ads-visits-no-ads-");
-  if (tab === "noPromotion") return alert.id.startsWith("listing-no-promotion-");
+  if (tab === "noPromotion") return alert.id.startsWith("listing-no-promotion-")||alert.id==="listing-promotion-coverage";
   if (tab === "shipping") return alert.category === "Envios FULL";
   if (tab === "system") return isSystemAlert(alert);
   return alert.category === "Vendas" && !isSystemAlert(alert);
@@ -86,7 +86,7 @@ export function AlertsDashboard({ data, checkedAt }: { data: AlertsDashboardData
         </p>
           <p className="text-muted-foreground text-xs">
             Conferido em {new Date(checkedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}.
-            {" "}A varredura usa os dados já importados da conta selecionada.
+            {" "}A varredura usa os dados sincronizados e o histórico da conta selecionada.
           </p>
         </div>
         <Button
