@@ -48,7 +48,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
             <h1 className="text-3xl font-semibold tracking-tight">Visão geral</h1>
             <p className="mt-1 text-muted-foreground text-sm">Entenda o cenário e resolva primeiro o que afeta suas vendas.</p>
           </div>
-          <Badge variant="outline" className="w-fit">Dados até {formatDate(data.sales.coverage.maxCompleteDate)}</Badge>
+          <Badge variant="outline" className="w-fit">Vendas até {formatDate(data.sales.coverage.maxCompleteDate)}</Badge>
         </div>
       </div>
 
@@ -143,7 +143,7 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
         <Card>
           <CardHeader>
             <CardTitle>Produtos que mais venderam</CardTitle>
-            <CardDescription>Ranking dos últimos 30 dias até {formatDate(data.sales.coverage.maxCompleteDate)}, usando somente dias completos.</CardDescription>
+            <CardDescription>Ranking até {formatDate(data.sales.coverage.maxCompleteDate)} · {data.sales.weekdays.reduce((sum, row) => sum + row.daysObserved, 0)}/30 dias com cobertura.</CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
@@ -175,8 +175,8 @@ export function MainDashboard({ data }: { data: MainDashboardData }) {
       <div className="grid gap-4 xl:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Tempo de estoque</CardTitle>
-            <CardDescription>SKUs com mais unidades atualmente afetando a métrica.</CardDescription>
+            <CardTitle>Tempo de estoque (histórico de planilhas)</CardTitle>
+            <CardDescription>SKUs com mais unidades afetadas no último histórico disponível; não é uma leitura atual da API.</CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
