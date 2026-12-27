@@ -42,25 +42,39 @@ function buildMonthComparison(sales: NonNullable<Awaited<ReturnType<typeof loadS
 
 export async function loadMainDashboard(filters: { start?: string; end?: string } = {}) {
   const supabase=await createClient();
+  const unavailable: string[] = [];
+  async function optional<T>(label: string, work: Promise<T>): Promise<T | null> {
+    try {
+      const value = await work;
+      if (value === null) unavailable.push(label);
+      return value;
+    } catch {
+      unavailable.push(label);
+      console.warn(`Dashboard: consulta indisponível (${label})`);
+      return null;
+    }
+  }
   const [sales, products, inbounds, alerts, fullResult] = await Promise.all([
     loadSalesDashboard(),
-    loadProductsDashboard(),
-    loadFullInboundsDashboard(),
-    loadAlertsDashboard(),
-    supabase.rpc("get_full_api_overview"),
+    optional("Produtos", loadProductsDashboard()),
+    optional("Envios FULL", loadFullInboundsDashboard()),
+    optional("Alertas", loadAlertsDashboard()),
+    optional("Estoque FULL", Promise.resolve(supabase.rpc("get_full_api_overview"))),
   ]);
 
-  if (!sales || !products || !inbounds) return null;
+  if (!sales) return null;
 
-  const fullApi=fullResult.error?null:fullResult.data as FullApiOverview|null;
-  const fullStock = fullApi ? fullApi.summary.physical : products.products.reduce((sum, product) => sum + product.fullStock, 0);
-  const affectedProducts = products.products
+  if (fullResult?.error) unavailable.push("Estoque FULL");
+  const fullApi = fullResult && !fullResult.error ? fullResult.data as FullApiOverview | null : null;
+  const fullStock = fullApi ? fullApi.summary.physical : products ? products.products.reduce((sum, product) => sum + product.fullStock, 0) : null;
+  const affectedProducts = (products?.products ?? [])
     .filter((product) => product.stockTimeAffected > 0)
     .sort((left, right) => right.stockTimeAffected - left.stockTimeAffected)
     .slice(0, 8);
 
   return {
     sales,
+    unavailable: [...new Set(unavailable)],
     monthComparison: buildMonthComparison(sales, filters.start, filters.end),
     products,
     inbounds,
