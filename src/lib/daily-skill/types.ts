@@ -5,3 +5,7 @@ export type WindowResult={key:WindowKey;label:string;start:string;end:string;pre
 export type Priority={id:string;level:"critical"|"warning"|"opportunity";category:string;title:string;detail:string;action:string;href:string;sku?:string|null;mlb?:string|null;score:number};
 export type PriorityResult={items:Priority[];notes:string[];full:{asOf:string;physical:number|null;available:number|null;unavailable:number|null;inventories:number;physicalCount:number}|null;promotions:{asOf:string;active:number;eligible:number;unknown:number}|null};
 export type Report={accountId:string;reference:string;generatedAt:string;windows:WindowResult[];priorities:PriorityResult|null;errors:string[]};
+
+export type ActionStatus="pending"|"in_progress"|"completed"|"ignored";
+export type SavedSkill={reportId:string;savedAt:string;states:Record<string,ActionStatus>};
+export type SkillSnapshot=SavedSkill&{report:Report};
