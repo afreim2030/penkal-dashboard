@@ -92,7 +92,9 @@ export async function POST(req:NextRequest){
   const reader=new ManualReader(conn as Connection);
   await reader.authorize();
   if(!run.initialized){
-   const items=await initializePerformance(reader,from,to);
+   const {data:saved,error:savedError}=await db.from("mercado_livre_manual_days").select("data_day,record_count,snapshot,revalidation_required").eq("account_id",a.id).eq("category","vendas").gte("data_day",from).lte("data_day",to).order("data_day");
+   if(savedError)throw new SyncError("Não foi possível consultar as vendas já sincronizadas. Nenhum relatório foi alterado.");
+   const items=await initializePerformance(reader,from,to,saved??[]);
    // Zero sales or an empty catalogue must be explicitly acknowledged.
    const status=items.length===0||items.every(x=>x.sales_count===0)?"awaiting_confirmation":"pending";
    const {error}=await db.from(TABLE).update({initialized:true,items,total:items.length,status,cursor:0,requests:run.requests+reader.calls,error_message:status==="awaiting_confirmation"?"Nenhuma venda retornou no período. Confira no Mercado Livre antes de confirmar.":null,updated_at:new Date().toISOString()}).eq("id",run.id);
