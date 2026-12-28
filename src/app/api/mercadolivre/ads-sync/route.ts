@@ -49,6 +49,17 @@ export async function POST(req:NextRequest){
    return json({ok:true,day,status:"preserved",count:0,requests:0,unlinked:0});
   }
   let run=prior;const reader=new ManualReader(conn as Connection);
+  // A completed collection rejected only by campaign reconciliation may be
+  // reused if the current validator now proves it is publishable. Never
+  // overwrite historical data or call Mercado Livre again in that case.
+  if(action==="start"&&run?.status==="error"&&Number(run.cursor)===run.groups.length&&run.error_message==="Publicidade por MLB não confere com os totais por campanha. Nenhum dado novo foi publicado."){
+   let valid=false;
+   try{prepareAdsPublication(run.groups as Group[],Number(run.cursor),run.rows as AdRow[],run.campaigns as Record<string,unknown>[]);valid=true;}catch{/* Real divergences require a fresh collection. */}
+   if(valid){
+    const {data,error}=await db.from(TABLE).update({status:"pending",error_message:null,updated_at:new Date().toISOString()}).eq("id",run.id).select("*").single();
+    if(error||!data)throw new SyncError("Não foi possível retomar a coleta validada.");run=data;
+   }
+  }
   if(action==="start"&&(!run||run.status==="error"||run.status==="preserved"||run.status==="complete")){
    runId=randomUUID();await reader.authorize();
    const campaigns=(await reader.collect("publicidade",day)).rows;
