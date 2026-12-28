@@ -8,6 +8,9 @@ export type PublishRow={mlb:string;campaign_name:string;impressions:number;click
 // must reconcile exactly on every campaign metric after the allocation.
 // Keep the original run.groups and run.rows untouched for audit.
 const groupKeys=["impressions","clicks","cost","revenue","direct","indirect","units","directItems","indirectItems","items"] as const;
+// Explicit zero-activity rows do not carry attribution, even when returned
+// with an obsolete campaign ID in an otherwise valid group.
+function hasActivity(row:AdRow){return groupKeys.some(k=>row.metrics[k]!==0);}
 function matchesSummary(rows:AdRow[],summary:Metrics){
  return groupKeys.every(k=>Number.isSafeInteger(summary[k])&&summary[k]>=0&&rows.every(r=>Number.isSafeInteger(r.metrics[k])&&r.metrics[k]>=0)&&rows.reduce((sum,r)=>sum+r.metrics[k],0)===summary[k]);
 }
@@ -19,13 +22,13 @@ function reconcileDetached(groups:Group[],rows:AdRow[],campaigns:Campaign[],repo
  const target=differences.filter(d=>known.has(d.id));
  if(orphan.length!==1||target.length!==1||orphan[0].id==="0")return null;
  const sourceId=orphan[0].id,targetId=target[0].id;
- const detached=rows.filter(r=>r.campaign===sourceId);
+ const detached=rows.filter(r=>r.campaign===sourceId&&hasActivity(r));
  if(!detached.length)return null;
  for(const groupId of new Set(detached.map(r=>r.group))){
   const g=groups.find(g=>g.id===groupId),entries=rows.filter(r=>r.group===groupId);
-  if(!g||g.campaign!=="0"||g.zeroConfirmed===true||!g.summary||entries.some(r=>r.campaign!==sourceId)||!matchesSummary(entries,g.summary))return null;
+  if(!g||g.campaign!=="0"||g.zeroConfirmed===true||!g.summary||entries.some(r=>hasActivity(r)&&r.campaign!==sourceId)||!matchesSummary(entries,g.summary))return null;
  }
- const corrected=rows.map(r=>r.campaign===sourceId?{...r,campaign:targetId}:r);
+ const corrected=rows.filter(hasActivity).map(r=>r.campaign===sourceId?{...r,campaign:targetId}:r);
  const checked=compare(corrected,[],campaigns,[]);
  if(checked.duplicateKeys.length||checked.campaignDifferences.length)return null;
  return corrected;
