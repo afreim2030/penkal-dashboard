@@ -2,13 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import PerformancePanel from "./performance-panel";
-import {syncPromotions} from "@/lib/mercadolivre/sync-promotions";
 import {readSyncResponse,type SyncProgress} from "@/lib/mercadolivre/sync-progress";
 import { AlertCircle, CheckCircle2, CloudDownload, Database, Link2, Loader2, RefreshCw, ShieldCheck, Store } from "lucide-react";
 
 const CATEGORIES = [
   {key:"vendas",name:"Vendas",detail:"Pedidos e financeiro operacional por SKU dos dias encerrados (sem dados pessoais)."},
-  {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status, identificação e campanhas promocionais dos anúncios ativos."},
+  {key:"produtos",name:"Produtos",detail:"Catálogo, preços, status e identificação dos anúncios."},
   {key:"publicidade",name:"Publicidade",detail:"Métricas Product Ads por MLB dos dias encerrados ainda sem dados."},
   {key:"full",name:"Estoque Full",detail:"Planejamento de reposição e estoque informado por esse recurso Full."}
 ] as const;
@@ -200,17 +199,6 @@ export default function IntegrationPage(){
                 setResults(p=>({...p,[slot]:[...output]}));
                 if(error.includes("429")||error.includes("limite da API")||error.includes("(401)")||error.includes("(403)"))break;
               }
-            }else if(category==="produtos"&&!emptyWarning){
-              try{
-                report(slot,category,{label:"Consultando promoções dos anúncios ativos"});
-                const promotions=await syncPromotions(slot,p=>report(slot,category,{label:"Promoções dos anúncios ativos",done:p.done,total:p.total,requests:p.requests}),()=>mounted.current,true);
-                output.push({category,ok:true,warning:promotions.unknown>0,pending:false,message:message+" · Promoções: "+promotions.done+"/"+promotions.total+" anúncios consultados"+(promotions.unknown?" · "+promotions.unknown+" não confirmados.":" · Concluído.")});
-              }catch(e){
-                const reason=e instanceof Error?e.message:"Falha na consulta de promoções.";
-                output.push({category,ok:true,warning:true,pending:true,message:message+" · Catálogo salvo. Promoções: "+reason+" Continue na aba Produtos > Promoções."});
-                setResults(p=>({...p,[slot]:[...output]}));
-                if(reason.includes("429")||reason.includes("(401)")||reason.includes("(403)"))break;
-              }
             }else output.push({category,ok:!emptyWarning,warning:warning||pending,pending,message});
             setResults(p=>({...p,[slot]:[...output]}));
           }
@@ -255,7 +243,7 @@ export default function IntegrationPage(){
       <div className="flex items-start gap-3 rounded-lg border p-4">
         <Database className="mt-0.5 size-5 shrink-0 text-muted-foreground"/>
         <div><p className="font-medium text-sm">Sincronização e preservação do histórico</p>
-          <p className="text-muted-foreground text-sm">Vendas: escolha o período; o mesmo botão também busca tarifas, fretes e descontos para Lucro por SKU. Publicidade: escolha o período; as métricas por MLB alimentam os relatórios diretamente, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
+          <p className="text-muted-foreground text-sm">Vendas: escolha o período; o mesmo botão também busca tarifas, fretes e descontos para Lucro por SKU. Publicidade: escolha o período; as métricas por MLB alimentam os relatórios diretamente, preservando as planilhas existentes. Cada clique processa até sete dias pendentes, sem incluir hoje. Produtos e Full consultam a situação atual. Sincronizar tudo não inclui promoções ou cupons; para atualizá-los, use Produtos &gt; Promoções. Dias concluídos permanecem salvos mesmo se um dia posterior falhar. Respostas vazias aguardam confirmação.</p></div>
       </div>
       {error&&<div role="alert" className="flex gap-2 rounded-lg border border-destructive/50 p-3 text-destructive text-sm"><AlertCircle className="size-5 shrink-0"/>{error}</div>}
       {loading&&accounts.length===0&&<p className="text-muted-foreground text-sm">Consultando status no banco de dados...</p>}
