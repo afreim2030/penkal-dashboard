@@ -1,7 +1,7 @@
 import {SyncError,type ManualReader} from "./manual-reader";
 type Obj=Record<string,unknown>;
 export type Metrics={impressions:number;clicks:number;cost:number;revenue:number;direct:number;indirect:number;units:number;directItems:number;indirectItems:number;items:number};
-export type Group={id:string;advertiser:string;campaign:string;type:string;external:string;zeroConfirmed?:boolean;summary?:Metrics};
+export type Group={id:string;advertiser:string;campaign:string;type:string;external:string;zeroConfirmed?:boolean;verifyZero?:boolean;summary?:Metrics};
 export type AdRow={mlb:string;campaign:string;group:string;metrics:Metrics};
 const keys=["impressions","clicks","cost","revenue","direct","indirect","units","directItems","indirectItems","items"] as const;
 const fields="clicks,prints,cost,total_amount,direct_units_quantity,indirect_units_quantity,units_quantity,direct_items_quantity,indirect_items_quantity,advertising_items_quantity";
@@ -37,4 +37,11 @@ export function compare(rows:AdRow[],sheet:Obj[],campaigns:Obj[]|null,issues:unk
  if(campaigns)for(const [k,a] of apiByCampaign)if(!campaignIds.has(k)&&campaignKeys.some(f=>a[f]!==0))campaignDifferences.push({id:k,api:a,saved:null});
  const activeDifferences=differences.filter(r=>r.api&&r.planilha?changed(r.api,r.planilha):compared.some(k=>(r.api??r.planilha)?.[k]!==0));
  return {metricsMatch:sheet.length>0&&!!campaigns&&rows.length>0&&!dup.length&&!unlinked&&!changed(apiTotal,sheetTotal)&&!activeDifferences.length&&!campaignDifferences.length,validated:sheet.length>0&&!!campaigns&&rows.length>0&&!issues.length&&!dup.length&&!unlinked&&!changed(apiTotal,sheetTotal)&&!activeDifferences.length&&!campaignDifferences.length,apiRows:rows.length,sheetRows:sheet.length,apiMLBs:api.size,sheetMLBs:old.size,apiTotal,sheetTotal:sheet.length?sheetTotal:null,difference:sheet.length?diff(apiTotal,sheetTotal):null,campaignTotal:campaigns?campaignTotal:null,campaignDifferences,differences,activeDifferences:activeDifferences.length,duplicateKeys:dup,unlinkedSheetRows:unlinked,issues,moneyUnit:"centavos",note:"Diretas/indiretas comparam unidades; itens atribuídos também são retornados separadamente. Ausências não são zero."};
+}
+
+// A group-level explicit zero is not enough to skip a group belonging to a
+// campaign whose daily totals show activity. Retain the original summary.
+export function verifyActiveCampaignZeros(groups:Group[],campaigns:Obj[]):Group[]{
+ const active=new Set(compare([],[],campaigns,[]).campaignDifferences.map(c=>c.id));
+ return groups.map(g=>g.zeroConfirmed===true&&active.has(g.campaign)?{...g,verifyZero:true}:g);
 }
