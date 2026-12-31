@@ -3,7 +3,7 @@ import type {NextRequest} from "next/server";
 import {createClient} from "@/lib/supabase/server";
 import {belongsToSlot,getAdminClient,json,type AccountSlot} from "../_lib/integration";
 import {ManualReader,SyncError,lastClosedDay,type Connection} from "../_lib/manual-reader";
-import {discover,groupRows,type Group,type AdRow} from "../_lib/ads-diagnostic";
+import {discover,groupRows,compare,verifyActiveCampaignZeros,type Group,type AdRow} from "../_lib/ads-diagnostic";
 import {prepareAdsPublication} from "../_lib/ads-publication";
 export const runtime="nodejs";
 export const maxDuration=120;
@@ -63,7 +63,7 @@ export async function POST(req:NextRequest){
   if(action==="start"&&(!run||run.status==="error"||run.status==="preserved"||run.status==="complete")){
    runId=randomUUID();await reader.authorize();
    const campaigns=(await reader.collect("publicidade",day)).rows;
-   const groups=await discover(reader,day);
+   const groups=verifyActiveCampaignZeros(await discover(reader,day),campaigns);
    const {data,error}=await db.from(TABLE).upsert({account_id:accountId,day,id:runId,status:"pending",groups,rows:[],campaigns,cursor:0,requests:reader.calls,published_count:0,unlinked_count:0,error_message:null,updated_at:new Date().toISOString()},{onConflict:"account_id,day"}).select("*").single();
    if(error||!data)throw new SyncError("Não foi possível iniciar a coleta de publicidade.");run=data;
   }
@@ -71,7 +71,7 @@ export async function POST(req:NextRequest){
   runId=run.id;
   const groups=run.groups as Group[],rows=run.rows as AdRow[],campaigns=run.campaigns as Record<string,unknown>[];
   let cursor=Number(run.cursor),requests=Number(run.requests);
-  const progress=()=>({ok:true,day,id:run.id,cursor,total:groups.length,requests,skipped:groups.slice(0,cursor).filter(g=>g.zeroConfirmed===true).length});
+  const progress=()=>({ok:true,day,id:run.id,cursor,total:groups.length,requests,skipped:groups.slice(0,cursor).filter(g=>g.zeroConfirmed===true&&!g.verifyZero).length});
   if(action==="retry"&&run.status==="empty"){const {error}=await db.from(TABLE).update({status:"error",error_message:"Nova tentativa solicitada.",updated_at:new Date().toISOString()}).eq("id",run.id);if(error)throw new SyncError("Não foi possível liberar a nova tentativa.");return json({...progress(),status:"retry"});}
   if(action==="start")return json({...progress(),status:run.status});
   if(b.id!==run.id)throw new SyncError("Execução alterada. Inicie novamente.");
@@ -82,9 +82,9 @@ export async function POST(req:NextRequest){
    let queried=0,authorized=false;
    while(cursor<groups.length&&queried<10){
     const g=groups[cursor];
-    if(g.zeroConfirmed===true){cursor++;continue;}
+    if(g.zeroConfirmed===true&&!g.verifyZero){cursor++;continue;}
     if(!authorized){await reader.authorize();authorized=true;}queried++;
-    const batch=await groupRows(reader,g,day);if(!batch.length)throw new SyncError("Grupo "+g.id+" sem retorno e sem zero confirmado. Nenhum relatório foi alterado.");
+    const batch=await groupRows(reader,g,day);if(!batch.length&&!(g.zeroConfirmed===true&&g.verifyZero))throw new SyncError("Grupo "+g.id+" sem retorno e sem zero confirmado. Nenhum relatório foi alterado.");
     rows.push(...batch);cursor++;
     if(rows.length>10000)throw new SyncError("Limite de anúncios excedido.");
    }
@@ -93,7 +93,22 @@ export async function POST(req:NextRequest){
    if(error)throw new SyncError("Não foi possível salvar o progresso.");
   }
   if(cursor<groups.length)return json({...progress(),status:"pending"});
-  const ready=prepareAdsPublication(groups,cursor,rows,campaigns);
+  let ready:ReturnType<typeof prepareAdsPublication>;
+  try{ready=prepareAdsPublication(groups,cursor,rows,campaigns);}
+  catch(e){
+   const report=compare(rows,[],campaigns,[]);
+   if(!(e instanceof SyncError)||!e.message.startsWith("Publicidade por MLB não confere")||report.duplicateKeys.length||!report.campaignDifferences.length)throw e;
+   // Campaign and group endpoints are not an atomic snapshot. On mismatch,
+   // fetch campaign totals once more within the same request budget.
+   // If still different, do not publish partial or estimated metrics.
+   const before=reader.calls;
+   await reader.authorize();
+   const updated=(await reader.collect("publicidade",day)).rows;
+   requests+=reader.calls-before;
+   const {error}=await db.from(TABLE).update({campaigns:updated,requests,updated_at:new Date().toISOString()}).eq("id",run.id);
+   if(error)throw new SyncError("Não foi possível salvar a conferência das campanhas.");
+   ready=prepareAdsPublication(groups,cursor,rows,updated);
+  }
   if(!ready.length&&action!=="confirm"){
    const {error}=await db.from(TABLE).update({status:"empty",updated_at:new Date().toISOString()}).eq("id",run.id);
    if(error)throw new SyncError("Não foi possível registrar a ausência de publicidade.");
