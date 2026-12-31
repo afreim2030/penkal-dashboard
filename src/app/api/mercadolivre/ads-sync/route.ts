@@ -9,6 +9,12 @@ export const runtime="nodejs";
 export const maxDuration=120;
 export const dynamic="force-dynamic";
 const TABLE="mercado_livre_ads_mlb_runs";
+function campaignRecords(rows:unknown[]):Record<string,unknown>[]{
+ return rows.map(row=>{
+  if(!row||typeof row!=="object"||Array.isArray(row))throw new SyncError("Formato de campanha inválido.");
+  return row as Record<string,unknown>;
+ });
+}
 export async function POST(req:NextRequest){
  if(req.headers.get("origin")!=="https://penkal-dashboard.vercel.app"||!req.headers.get("content-type")?.startsWith("application/json"))return json({error:"Solicitação manual inválida."},403);
  const db=getAdminClient();if(!db)return json({error:"Integração indisponível."},503);
@@ -62,7 +68,7 @@ export async function POST(req:NextRequest){
   }
   if(action==="start"&&(!run||run.status==="error"||run.status==="preserved"||run.status==="complete")){
    runId=randomUUID();await reader.authorize();
-   const campaigns=(await reader.collect("publicidade",day)).rows;
+   const campaigns=campaignRecords((await reader.collect("publicidade",day)).rows);
    const groups=verifyActiveCampaignZeros(await discover(reader,day),campaigns);
    const {data,error}=await db.from(TABLE).upsert({account_id:accountId,day,id:runId,status:"pending",groups,rows:[],campaigns,cursor:0,requests:reader.calls,published_count:0,unlinked_count:0,error_message:null,updated_at:new Date().toISOString()},{onConflict:"account_id,day"}).select("*").single();
    if(error||!data)throw new SyncError("Não foi possível iniciar a coleta de publicidade.");run=data;
@@ -103,7 +109,7 @@ export async function POST(req:NextRequest){
    // If still different, do not publish partial or estimated metrics.
    const before=reader.calls;
    await reader.authorize();
-   const updated=(await reader.collect("publicidade",day)).rows;
+   const updated=campaignRecords((await reader.collect("publicidade",day)).rows);
    requests+=reader.calls-before;
    const {error}=await db.from(TABLE).update({campaigns:updated,requests,updated_at:new Date().toISOString()}).eq("id",run.id);
    if(error)throw new SyncError("Não foi possível salvar a conferência das campanhas.");
